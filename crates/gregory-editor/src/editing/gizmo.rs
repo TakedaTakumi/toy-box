@@ -16,8 +16,8 @@ pub const PLANE_INNER: f64 = 0.22;
 pub const PLANE_OUTER: f64 = 0.5;
 /// 視線と平面がほぼ平行なときは交点を求めない。
 const PARALLEL_EPS: f64 = 1e-6;
-/// 軸が画面上でほぼ点になるときは、軸方向に動かさない。
-const AXIS_DEGENERATE_EPS: f64 = 1e-6;
+/// 軸の単位ベクトルの画面上の長さがこれ未満なら、軸方向に動かさない（視線に沿う軸で移動量が大きくなりすぎないように）。
+pub const MIN_AXIS_SCREEN_LEN: f64 = 4.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Axis {
@@ -254,7 +254,7 @@ pub fn plane_point(view: &ScreenView, plane: Plane, center: Vec3, pos: ScreenPos
 /// - 軸：`total` を、軸の画面上の向きへ射影した分だけ軸に沿って動かす
 /// - 平面：いまの位置 `pos` の視線と平面の交点から、押した位置の交点 `plane_origin` を引く
 ///
-/// 求められないとき（交点なし、軸が画面上で点になる、結果が有限でない）は 0 を返す。
+/// 求められないとき（交点なし、軸の単位ベクトルが画面上で `MIN_AXIS_SCREEN_LEN` 未満、結果が有限でない）は 0 を返す。
 pub fn move_delta(
     view: &ScreenView,
     constraint: Constraint,
@@ -275,13 +275,12 @@ pub fn move_delta(
             match (view.project(center), view.project(add(center, unit))) {
                 (Some(p0), Some(p1)) => {
                     let sv = [p1.x - p0.x, p1.y - p0.y];
-                    let l2 = sv[0] * sv[0] + sv[1] * sv[1];
-                    let s = if l2 < AXIS_DEGENERATE_EPS {
-                        0.0
+                    let len = sv[0].hypot(sv[1]);
+                    if len >= MIN_AXIS_SCREEN_LEN {
+                        mul(unit, (dx * sv[0] + dy * sv[1]) / (len * len))
                     } else {
-                        (dx * sv[0] + dy * sv[1]) / l2
-                    };
-                    mul(unit, s)
+                        [0.0; 3]
+                    }
                 }
                 _ => [0.0; 3],
             }

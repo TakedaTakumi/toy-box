@@ -1,31 +1,28 @@
 //! 中央の 3D ビュー：入力で選択・移動・視点を操作し、wgpu の描画を egui に差し込む。
 
 mod callback;
-mod input;
 mod overlay;
 mod renderer;
 
 use std::sync::Arc;
 
-use egui::{Align2, CursorIcon, FontId, Rect, Response, Sense, Ui};
+use egui::{Align2, CursorIcon, FontId, PointerButton, Rect, Response, Sense, Ui};
+use gregory_core::CageModel;
 
 use crate::camera::{OrbitCamera, ScreenView};
 use crate::editing::Editor;
 use crate::editing::gizmo::{self, Gizmo, Handle, ScreenPos};
 use crate::editing::pick::pick_element;
 use crate::editing::selection::Element;
+use crate::input_mapping::{PointerFrame, PointerInput, map_pointer_events, zoom_factors};
 use crate::mesh_buffers::SceneGeometry;
 use crate::palette;
 use crate::scene::Scene;
 use callback::SceneCallback;
-use input::PointerInput;
 use renderer::{SceneRenderer, Uniforms, Visibility};
 
 /// 深度バッファのビット数。eframe の起動設定と、自前のパイプラインの両方で使う。
 pub const DEPTH_BUFFER_BITS: u8 = 24;
-
-/// ホイール 1 ポイントあたりの拡大縮小の指数。
-const WHEEL_ZOOM_PER_POINT: f64 = 0.0024;
 
 /// 描画の準備ができたか。できなければ理由を持つ。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,6 +55,19 @@ pub struct ViewportContent<'a> {
     pub show_curves: bool,
     /// 曲面を組み立てられなかったときなど、ビューに重ねて出す文。
     pub message: Option<&'a str>,
+}
+
+/// ピックに使う曲面の出どころ。
+pub trait SceneSource {
+    /// 版番号 `revision` のケージ `cage` から組み立てた曲面。組み立てられなければ `None`。
+    fn scene(&mut self, cage: &CageModel, revision: u64) -> Option<&Scene>;
+}
+
+/// フレームをまたいで覚える、3D ビューの入力の状態。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PointerState {
+    /// ドラッグを始めたボタン。
+    held: Option<PointerButton>,
 }
 
 /// 画面上の位置にあるもの。
@@ -93,11 +103,22 @@ fn handle_pointer(
     response: &Response,
     camera: &mut OrbitCamera,
     editor: &mut Editor,
-    scene: Option<&Scene>,
+    pointer: &mut PointerState,
+    scenes: &mut dyn SceneSource,
 ) {
     let accept_press = response.hovered() || response.is_pointer_button_down_on();
-    let inputs = ui.input(|i| input::collect(i, rect, accept_press, editor.is_dragging()));
-    for event in inputs {
+    let held = pointer.held.filter(|_| editor.is_dragging());
+    let mapping = ui.input(|i| {
+        let frame = PointerFrame {
+            rect,
+            accept_press,
+            held,
+            any_down: i.pointer.any_down(),
+            multi_touch: i.multi_touch().is_some(),
+        };
+        map_pointer_events(&i.events, frame)
+    });
+    for event in mapping.inputs {
         let view = ScreenView::of(camera, rect.width(), rect.height());
         match event {
             PointerInput::Press {
@@ -108,6 +129,8 @@ fn handle_pointer(
                 let target = if force_orbit {
                     None
                 } else {
+                    // 同じフレームの先の操作でケージが変わっていても、いまのケージでピックする
+                    let scene = scenes.scene(editor.cage(), editor.revision());
                     target_at(&view, editor, scene, pos)
                 };
                 match target {
@@ -125,9 +148,11 @@ fn handle_pointer(
             PointerInput::Cancel => editor.cancel_drag(),
         }
     }
+    pointer.held = mapping.held.filter(|_| editor.is_dragging());
 
     if response.double_clicked() {
         let view = ScreenView::of(camera, rect.width(), rect.height());
+        let scene = scenes.scene(editor.cage(), editor.revision());
         let on_target = response
             .interact_pointer_pos()
             .and_then(|p| target_at(&view, editor, scene, to_screen(rect, p)))
@@ -138,11 +163,8 @@ fn handle_pointer(
     }
     if response.hovered() {
         let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
-        if scroll != 0.0 {
-            camera.zoom((-f64::from(scroll) * WHEEL_ZOOM_PER_POINT).exp());
-        }
-        if (pinch - 1.0).abs() > f32::EPSILON {
-            camera.zoom(1.0 / f64::from(pinch));
+        for factor in zoom_factors(scroll, pinch, editor.drag().is_moving()) {
+            camera.zoom(factor);
         }
     }
 }
@@ -154,7 +176,7 @@ fn hover_feedback(
     response: &Response,
     view: &ScreenView,
     editor: &Editor,
-    scene: Option<&Scene>,
+    scenes: &mut dyn SceneSource,
 ) -> Option<Handle> {
     if editor.drag().is_moving() {
         ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
@@ -168,6 +190,7 @@ fn hover_feedback(
     if alt {
         return None;
     }
+    let scene = scenes.scene(editor.cage(), editor.revision());
     let target = target_at(view, editor, scene, to_screen(rect, pos))?;
     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     match target {
@@ -182,17 +205,18 @@ pub struct Interaction {
     hovered_handle: Option<Handle>,
 }
 
-/// 3D ビューの領域を取り、入力で選択・移動・視点を変える。`scene` はピックに使う、いまのケージから組み立てた曲面。
+/// 3D ビューの領域を取り、入力で選択・移動・視点を変える。`scenes` はピックに使う曲面を組み立てる。
 pub fn interact(
     ui: &mut Ui,
     camera: &mut OrbitCamera,
     editor: &mut Editor,
-    scene: Option<&Scene>,
+    pointer: &mut PointerState,
+    scenes: &mut dyn SceneSource,
 ) -> Interaction {
     let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-    handle_pointer(ui, rect, &response, camera, editor, scene);
+    handle_pointer(ui, rect, &response, camera, editor, pointer, scenes);
     let view = ScreenView::of(camera, rect.width(), rect.height());
-    let hovered_handle = hover_feedback(ui, rect, &response, &view, editor, scene);
+    let hovered_handle = hover_feedback(ui, rect, &response, &view, editor, scenes);
     Interaction {
         rect,
         hovered_handle,

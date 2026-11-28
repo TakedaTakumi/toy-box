@@ -1,5 +1,7 @@
 use gregory_core::{CageModel, PRESETS, Preset, Vec3};
-use gregory_editor::editing::history::{Command, HISTORY_LIMIT, History, set_positions};
+use gregory_editor::editing::history::{
+    Command, HISTORY_LIMIT, History, VertexMove, set_positions,
+};
 use proptest::prelude::*;
 
 fn finite() -> impl Strategy<Value = f64> {
@@ -37,11 +39,7 @@ fn move_from(cage: &CageModel, indices: &[usize], after: &[Vec3]) -> Command {
         .collect();
     let before = indices.iter().map(|&i| cage.v[i]).collect();
     let after = (0..indices.len()).map(|k| after[k % after.len()]).collect();
-    Command::MoveVertices {
-        indices,
-        before,
-        after,
-    }
+    Command::MoveVertices(VertexMove::new(indices, before, after).expect("長さが揃っている"))
 }
 
 #[derive(Clone, Debug)]
@@ -71,7 +69,7 @@ fn run(ops: &[Op]) {
         match op {
             Op::Move(idx, after) => {
                 let mut c = move_from(&cage, idx, after);
-                if matches!(c, Command::MoveVertices { ref indices, .. } if indices.is_empty()) {
+                if matches!(&c, Command::MoveVertices(m) if m.indices().is_empty()) {
                     c = move_from(&cage, &[0], after);
                 }
                 c.apply(&mut cage);
@@ -221,7 +219,9 @@ proptest! {
         let mut cage = if on_empty_cage { CageModel::default() } else { Preset::Cube.make() };
         let len = cage.v.len();
         let nf = cage.f.clone();
-        let c = Command::MoveVertices { indices: indices.clone(), before, after };
+        let n = indices.len().min(before.len()).min(after.len());
+        let m = VertexMove::new(indices[..n].to_vec(), before[..n].to_vec(), after[..n].to_vec());
+        let c = Command::MoveVertices(m.expect("短い方に揃えた"));
         let mut h = History::default();
         c.apply(&mut cage);
         c.revert(&mut cage);
@@ -239,7 +239,7 @@ proptest! {
     ) {
         let original = Preset::Cube.make();
         let mut cage = original.clone();
-        set_positions(&mut cage, &indices, &positions);
+        set_positions(&mut cage, indices.iter().copied().zip(positions.iter().copied()));
         let n = indices.len().min(positions.len());
         let mut want = original.clone();
         for k in 0..n {
@@ -252,7 +252,7 @@ proptest! {
     fn out_of_range_indices_leave_the_cage_untouched(indices in proptest::collection::vec(prop_oneof![8usize..1000, Just(usize::MAX)], 0..8), positions in proptest::collection::vec(vec3(), 0..8)) {
         let original = Preset::Cube.make();
         let mut cage = original.clone();
-        set_positions(&mut cage, &indices, &positions);
+        set_positions(&mut cage, indices.iter().copied().zip(positions.iter().copied()));
         prop_assert_eq!(cage, original);
     }
 }
@@ -274,4 +274,102 @@ fn replace_cage_swaps_the_whole_cage_both_ways() {
 #[test]
 fn limit_is_one_hundred() {
     assert_eq!(HISTORY_LIMIT, 100);
+}
+
+fn bits_eq(a: &[Vec3], b: &[Vec3]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(x, y)| x.iter().zip(y).all(|(p, q)| p.to_bits() == q.to_bits()))
+}
+
+fn tricky() -> impl Strategy<Value = f64> {
+    prop_oneof![
+        Just(0.0),
+        Just(-0.0),
+        Just(1.0),
+        Just(f64::NAN),
+        Just(f64::INFINITY),
+        Just(f64::NEG_INFINITY)
+    ]
+}
+
+fn tricky_vec3() -> impl Strategy<Value = Vec3> {
+    [tricky(), tricky(), tricky()]
+}
+
+proptest! {
+    #[test]
+    fn vertex_move_new_succeeds_exactly_when_lengths_match(a in 0usize..5, b in 0usize..5, c in 0usize..5) {
+        let indices: Vec<usize> = (0..a).collect();
+        let before: Vec<Vec3> = (0..b).map(|i| [i as f64; 3]).collect();
+        let after: Vec<Vec3> = (0..c).map(|i| [i as f64 + 0.5; 3]).collect();
+        let m = VertexMove::new(indices.clone(), before.clone(), after.clone());
+        prop_assert_eq!(m.is_some(), a == b && b == c);
+        if let Some(m) = m {
+            prop_assert_eq!(m.indices(), indices.as_slice());
+            prop_assert_eq!(m.before(), before.as_slice());
+            prop_assert_eq!(m.after(), after.as_slice());
+        }
+    }
+
+    #[test]
+    fn vertex_move_apply_and_revert_follow_last_write_wins_and_ignore_out_of_range(
+        on_empty_cage in any::<bool>(),
+        entries in proptest::collection::vec((prop_oneof![0usize..12, Just(usize::MAX)], tricky_vec3(), tricky_vec3()), 0..10),
+    ) {
+        let cage = if on_empty_cage { CageModel::default() } else { Preset::Cube.make() };
+        let indices: Vec<usize> = entries.iter().map(|e| e.0).collect();
+        let before: Vec<Vec3> = entries.iter().map(|e| e.1).collect();
+        let after: Vec<Vec3> = entries.iter().map(|e| e.2).collect();
+        let c = Command::MoveVertices(VertexMove::new(indices.clone(), before.clone(), after.clone()).unwrap());
+        for (positions, apply) in [(&after, true), (&before, false)] {
+            let mut got = cage.clone();
+            if apply { c.apply(&mut got) } else { c.revert(&mut got) }
+            let mut want = cage.v.clone();
+            for (&i, &p) in indices.iter().zip(positions) {
+                if i < want.len() {
+                    want[i] = p;
+                }
+            }
+            prop_assert!(bits_eq(&got.v, &want));
+            prop_assert_eq!(got.f, cage.f.clone());
+        }
+    }
+
+    #[test]
+    fn is_noop_means_every_element_has_the_same_bits(
+        pairs in proptest::collection::vec((tricky_vec3(), tricky_vec3()), 0..3),
+    ) {
+        let before: Vec<Vec3> = pairs.iter().map(|p| p.0).collect();
+        let after: Vec<Vec3> = pairs.iter().map(|p| p.1).collect();
+        let m = VertexMove::new((0..pairs.len()).collect(), before.clone(), after.clone()).unwrap();
+        prop_assert_eq!(m.is_noop(), bits_eq(&before, &after));
+    }
+
+    #[test]
+    fn set_positions_writes_only_in_range_pairs(
+        pairs in proptest::collection::vec((prop_oneof![0usize..12, Just(usize::MAX)], tricky_vec3()), 0..10),
+    ) {
+        let original = Preset::Cube.make();
+        let mut cage = original.clone();
+        set_positions(&mut cage, pairs.iter().copied());
+        let mut want = original.v.clone();
+        for &(i, p) in &pairs {
+            if i < want.len() {
+                want[i] = p;
+            }
+        }
+        prop_assert!(bits_eq(&cage.v, &want));
+        prop_assert_eq!(cage.f, original.f);
+    }
+}
+
+#[test]
+fn is_noop_distinguishes_signed_zero_and_accepts_identical_nan() {
+    let mv = |b: f64, a: f64| VertexMove::new(vec![0], vec![[b; 3]], vec![[a; 3]]).unwrap();
+    assert!(!mv(0.0, -0.0).is_noop());
+    assert!(mv(f64::NAN, f64::NAN).is_noop());
+    assert!(mv(0.0, 0.0).is_noop());
+    assert!(VertexMove::new(vec![], vec![], vec![]).unwrap().is_noop());
 }

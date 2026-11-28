@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use egui::{CentralPanel, Event, Panel, Ui};
-use gregory_core::{GregoryError, Selection};
+use gregory_core::{CageModel, GregoryError, Selection};
 
 use crate::camera::OrbitCamera;
 use crate::editing::{EditAction, Editor};
@@ -15,7 +15,7 @@ use crate::readouts::{FrameTimer, SceneStats};
 use crate::scene::{BuildKey, Scene, build_scene};
 use crate::settings::{DisplaySettings, Shading};
 use crate::shortcuts::{Shortcut, shortcut};
-use crate::viewport::{self, GpuStatus, ViewportContent};
+use crate::viewport::{self, GpuStatus, PointerState, SceneSource, ViewportContent};
 
 pub struct GregoryEditorApp {
     settings: DisplaySettings,
@@ -23,6 +23,7 @@ pub struct GregoryEditorApp {
     layout: Option<PanelLayout>,
     camera: OrbitCamera,
     editor: Editor,
+    pointer: PointerState,
     scene: Memo<BuildKey, Result<Scene, GregoryError>>,
     /// キーは、組み立て直した曲面の `revision`、シェーディング、選択。
     geometry: Memo<(u64, Shading, Selection), Arc<SceneGeometry>>,
@@ -43,6 +44,7 @@ impl GregoryEditorApp {
             layout: None,
             camera: OrbitCamera::default(),
             editor: Editor::default(),
+            pointer: PointerState::default(),
             scene: Memo::default(),
             geometry: Memo::default(),
             frame_timer: FrameTimer::default(),
@@ -86,20 +88,9 @@ impl GregoryEditorApp {
 
     /// ケージか設定が変わったときだけ、曲面の組み立てと GPU 用の配列の作成をやり直す。
     fn refresh_scene(&mut self) {
-        let previous_revision = self.scene.revision();
-        let key = BuildKey {
-            cage_revision: self.editor.revision(),
-            subdivisions: self.settings.subdivisions(),
-        };
-        let cage = self.editor.cage();
-        self.scene
-            .get_or_compute(key, |key| build_scene(cage, key.subdivisions));
+        SceneCache::new(&mut self.scene, &self.settings)
+            .scene(self.editor.cage(), self.editor.revision());
         let scene_revision = self.scene.revision();
-        if scene_revision != previous_revision
-            && let Some(Err(error)) = self.scene.value()
-        {
-            log::warn!("曲面を組み立てられませんでした：{error}");
-        }
         let shading = self.settings.shading;
         let selection = self.editor.selection().items().clone();
         let scene = self.scene.value();
@@ -194,11 +185,13 @@ impl eframe::App for GregoryEditorApp {
         let revision_before_view = self.editor.revision();
         let selection_before_view = self.editor.selection().clone();
         CentralPanel::no_frame().show(ui, |ui| {
-            let scene = match self.scene.value() {
-                Some(Ok(scene)) => Some(scene),
-                _ => None,
-            };
-            let interaction = viewport::interact(ui, &mut self.camera, &mut self.editor, scene);
+            let interaction = viewport::interact(
+                ui,
+                &mut self.camera,
+                &mut self.editor,
+                &mut self.pointer,
+                &mut SceneCache::new(&mut self.scene, &self.settings),
+            );
             // 入力で変わったケージと選択を、このフレームの描画に間に合わせる
             self.refresh_scene();
             let message = match self.scene.value() {
@@ -232,5 +225,42 @@ impl eframe::App for GregoryEditorApp {
         {
             ui.ctx().request_repaint();
         }
+    }
+}
+
+/// 曲面の組み立ての結果を、ケージの版番号と分割数をキーに覚える。
+struct SceneCache<'a> {
+    memo: &'a mut Memo<BuildKey, Result<Scene, GregoryError>>,
+    subdivisions: usize,
+}
+
+impl<'a> SceneCache<'a> {
+    fn new(
+        memo: &'a mut Memo<BuildKey, Result<Scene, GregoryError>>,
+        settings: &DisplaySettings,
+    ) -> Self {
+        Self {
+            memo,
+            subdivisions: settings.subdivisions(),
+        }
+    }
+}
+
+impl SceneSource for SceneCache<'_> {
+    fn scene(&mut self, cage: &CageModel, revision: u64) -> Option<&Scene> {
+        let key = BuildKey {
+            cage_revision: revision,
+            subdivisions: self.subdivisions,
+        };
+        self.memo
+            .get_or_compute(key, |key| {
+                let built = build_scene(cage, key.subdivisions);
+                if let Err(error) = &built {
+                    log::warn!("曲面を組み立てられませんでした：{error}");
+                }
+                built
+            })
+            .as_ref()
+            .ok()
     }
 }

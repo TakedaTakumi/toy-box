@@ -7,15 +7,49 @@ use gregory_core::{CageModel, Vec3};
 /// 履歴に残す操作の上限（JS 試作と同じ）。
 pub const HISTORY_LIMIT: usize = 100;
 
+/// 頂点の移動。`indices[k]` の頂点を `before[k]` から `after[k]` へ動かす。3つの長さはいつも等しい。
+#[derive(Clone, Debug, PartialEq)]
+pub struct VertexMove {
+    indices: Vec<usize>,
+    before: Vec<Vec3>,
+    after: Vec<Vec3>,
+}
+
+impl VertexMove {
+    /// 長さが揃わなければ `None`。
+    pub fn new(indices: Vec<usize>, before: Vec<Vec3>, after: Vec<Vec3>) -> Option<Self> {
+        (indices.len() == before.len() && indices.len() == after.len()).then_some(Self {
+            indices,
+            before,
+            after,
+        })
+    }
+
+    pub fn indices(&self) -> &[usize] {
+        &self.indices
+    }
+
+    pub fn before(&self) -> &[Vec3] {
+        &self.before
+    }
+
+    pub fn after(&self) -> &[Vec3] {
+        &self.after
+    }
+
+    /// 移動前と移動後がビット単位で同じか。
+    pub fn is_noop(&self) -> bool {
+        self.before
+            .iter()
+            .zip(&self.after)
+            .all(|(&b, &a)| same_bits(b, a))
+    }
+}
+
 /// ケージに対する1回の編集。`apply` で編集後に、`revert` で編集前にする。
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
-    /// `indices[k]` の頂点を `before[k]` から `after[k]` へ動かす。
-    MoveVertices {
-        indices: Vec<usize>,
-        before: Vec<Vec3>,
-        after: Vec<Vec3>,
-    },
+    MoveVertices(VertexMove),
     /// ケージ全体を置き換える。
     ReplaceCage {
         before: Box<CageModel>,
@@ -27,7 +61,7 @@ impl Command {
     /// 編集後の状態にする。範囲外の番号は無視する。
     pub fn apply(&self, cage: &mut CageModel) {
         match self {
-            Self::MoveVertices { indices, after, .. } => set_positions(cage, indices, after),
+            Self::MoveVertices(m) => set_positions(cage, pairs(&m.indices, &m.after)),
             Self::ReplaceCage { after, .. } => cage.clone_from(after),
         }
     }
@@ -35,21 +69,31 @@ impl Command {
     /// 編集前の状態にする。範囲外の番号は無視する。
     pub fn revert(&self, cage: &mut CageModel) {
         match self {
-            Self::MoveVertices {
-                indices, before, ..
-            } => set_positions(cage, indices, before),
+            Self::MoveVertices(m) => set_positions(cage, pairs(&m.indices, &m.before)),
             Self::ReplaceCage { before, .. } => cage.clone_from(before),
         }
     }
 }
 
-/// 番号と位置の組を、短い方の長さまで書き込む。
-pub fn set_positions(cage: &mut CageModel, indices: &[usize], positions: &[Vec3]) {
-    for (&i, &p) in indices.iter().zip(positions) {
+/// 番号と位置の組を書き込む。範囲外の番号は無視する。
+pub fn set_positions(cage: &mut CageModel, moves: impl IntoIterator<Item = (usize, Vec3)>) {
+    for (i, p) in moves {
         if let Some(slot) = cage.v.get_mut(i) {
             *slot = p;
         }
     }
+}
+
+/// 2つの位置がビット単位で同じか（0.0 と -0.0 は違うとみなし、同じビットの NaN どうしは同じとみなす）。
+pub fn same_bits(a: Vec3, b: Vec3) -> bool {
+    a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits())
+}
+
+fn pairs<'a>(
+    indices: &'a [usize],
+    positions: &'a [Vec3],
+) -> impl Iterator<Item = (usize, Vec3)> + 'a {
+    indices.iter().copied().zip(positions.iter().copied())
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

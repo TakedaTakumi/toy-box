@@ -164,7 +164,7 @@ fn run(ops: &[Op<ScreenPos>], check_strict: bool) {
             }
             Op::Release => {
                 ed.release();
-                if moving_started {
+                if moving_started && Some(ed.cage()) != at_press.as_ref() {
                     assert_eq!(ed.history().undo_len(), (hist_len + 1).min(HISTORY_LIMIT));
                     let mut c = ed.clone();
                     assert!(c.apply(EditAction::Undo));
@@ -287,7 +287,7 @@ proptest! {
             prop_assert_eq!(ed.pointer_moved(&view, [x, y]), None);
         }
         ed.release();
-        if moved > 3.0 {
+        if moved > 3.0 && ed.cage() != &original {
             prop_assert_eq!(ed.history().undo_len(), 1);
             let moved_cage = ed.cage().clone();
             prop_assert!(ed.apply(EditAction::Undo));
@@ -548,5 +548,63 @@ proptest! {
         prop_assert_eq!(ed.selection(), &sel);
         prop_assert_eq!(ed.drag(), &drag);
         prop_assert_eq!(ed.revision(), rev);
+    }
+}
+
+fn same_cage_bits(a: &CageModel, b: &CageModel) -> bool {
+    a.v.len() == b.v.len()
+        && a.v
+            .iter()
+            .flatten()
+            .zip(b.v.iter().flatten())
+            .all(|(x, y)| x.to_bits() == y.to_bits())
+}
+
+proptest! {
+    #[test]
+    fn releasing_back_at_the_start_position_leaves_history_and_revision_alone(
+        v in 0usize..8, out in 4.0f64..200.0, dy in -100.0f64..100.0, with_redo in any::<bool>(),
+    ) {
+        let view = view();
+        let mut ed = Editor::default();
+        if with_redo {
+            ed.press_element(Element::Vertex(1), false, [400.0, 300.0]);
+            ed.pointer_moved(&view, [400.0 + out, 300.0]);
+            ed.release();
+            prop_assert!(ed.apply(EditAction::Undo));
+            prop_assert_eq!(ed.history().redo_len(), 1);
+        }
+        let original = ed.cage().clone();
+        let (undo, redo) = (ed.history().undo_len(), ed.history().redo_len());
+        ed.press_element(Element::Vertex(v), false, [400.0, 300.0]);
+        ed.pointer_moved(&view, [400.0 + out, 300.0 + dy]);
+        ed.pointer_moved(&view, [400.0, 300.0]);
+        prop_assert!(started(&ed));
+        let rev = ed.revision();
+        ed.release();
+        prop_assert!(same_cage_bits(ed.cage(), &original));
+        prop_assert_eq!(ed.revision(), rev);
+        prop_assert_eq!((ed.history().undo_len(), ed.history().redo_len()), (undo, redo));
+    }
+
+    #[test]
+    fn revision_changes_exactly_when_a_move_changes_the_cage(
+        v in 0usize..8, handle in proptest::option::of(handle()),
+        moves in proptest::collection::vec(prop_oneof![sane_pos(), wild_pos()], 0..20),
+    ) {
+        let view = view();
+        let mut ed = Editor::default();
+        ed.press_element(Element::Vertex(v), false, [400.0, 300.0]);
+        if let Some(h) = handle {
+            ed.release();
+            ed.press_handle(&view, h, [400.0, 300.0]);
+        }
+        for p in moves {
+            let (cage, rev) = (ed.cage().clone(), ed.revision());
+            ed.pointer_moved(&view, p);
+            let changed = !same_cage_bits(&cage, ed.cage());
+            prop_assert_eq!(ed.revision() != rev, changed);
+            prop_assert!(finite_cage(ed.cage()));
+        }
     }
 }

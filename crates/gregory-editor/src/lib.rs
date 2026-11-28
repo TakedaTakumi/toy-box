@@ -4,6 +4,7 @@ mod app;
 pub mod camera;
 pub mod editing;
 mod fonts;
+pub mod input_mapping;
 pub mod memo;
 pub mod mesh_buffers;
 pub mod palette;

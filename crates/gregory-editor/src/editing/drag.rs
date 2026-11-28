@@ -3,24 +3,22 @@
 use gregory_core::{CageModel, Vec3, add};
 
 use super::gizmo::{Constraint, Handle, ScreenPos, selection_center};
-use super::history::{Command, set_positions};
+use super::history::{Command, VertexMove, same_bits, set_positions};
 
 /// 移動のドラッグは、累計の移動量（|dx| + |dy|）がこれを超えてから動き出す。
 pub const MOVE_THRESHOLD: f64 = 3.0;
 /// 空所を押して離すまでの移動量がこれ未満なら、クリックとみなす。
 pub const CLICK_TOLERANCE: f64 = 4.0;
 
-/// 移動のドラッグで動かす頂点と、開始時の位置。
+/// 移動のドラッグで動かす頂点と、開始時の位置。`indices` と `start` の長さはいつも等しい。
 #[derive(Clone, Debug, PartialEq)]
 pub struct MoveSession {
-    pub indices: Vec<usize>,
-    pub start: Vec<Vec3>,
-    pub center: Vec3,
-    pub constraint: Constraint,
-    /// 移動ハンドルをつかんだときの、そのハンドル（要素のドラッグでは `None`）。
-    pub handle: Option<Handle>,
-    /// 平面の拘束で、押した位置の視線と平面の交点。
-    pub plane_origin: Option<Vec3>,
+    indices: Vec<usize>,
+    start: Vec<Vec3>,
+    center: Vec3,
+    constraint: Constraint,
+    handle: Option<Handle>,
+    plane_origin: Option<Vec3>,
 }
 
 impl MoveSession {
@@ -43,34 +41,75 @@ impl MoveSession {
         }
     }
 
-    /// 開始時の位置から `delta` だけ動かす。有限でない移動量は無視する。
-    pub fn apply(&self, cage: &mut CageModel, delta: Vec3) {
+    /// 移動ハンドルをつかんだ移動にする。拘束はハンドルに従う。`plane_origin` は平面の拘束での、押した位置の視線と平面の交点。
+    pub fn with_handle(mut self, handle: Handle, plane_origin: Option<Vec3>) -> Self {
+        self.constraint = Constraint::from(handle);
+        self.handle = Some(handle);
+        self.plane_origin = plane_origin;
+        self
+    }
+
+    pub fn indices(&self) -> &[usize] {
+        &self.indices
+    }
+
+    /// 開始時の位置（`indices` と同じ順）。
+    pub fn start(&self) -> &[Vec3] {
+        &self.start
+    }
+
+    pub fn center(&self) -> Vec3 {
+        self.center
+    }
+
+    pub fn constraint(&self) -> Constraint {
+        self.constraint
+    }
+
+    /// 移動ハンドルをつかんだときの、そのハンドル（要素のドラッグでは `None`）。
+    pub fn handle(&self) -> Option<Handle> {
+        self.handle
+    }
+
+    pub fn plane_origin(&self) -> Option<Vec3> {
+        self.plane_origin
+    }
+
+    /// 開始時の位置から `delta` だけ動かす。有限でない移動量は無視する。位置が変わったら真。
+    pub fn apply(&self, cage: &mut CageModel, delta: Vec3) -> bool {
         if !delta.iter().all(|c| c.is_finite()) {
-            return;
+            return false;
         }
         let moved: Vec<Vec3> = self.start.iter().map(|&p| add(p, delta)).collect();
-        set_positions(cage, &self.indices, &moved);
+        write_changed(cage, &self.indices, &moved)
     }
 
-    /// 開始時の位置に戻す。
-    pub fn restore(&self, cage: &mut CageModel) {
-        set_positions(cage, &self.indices, &self.start);
+    /// 開始時の位置に戻す。位置が変わったら真。
+    pub fn restore(&self, cage: &mut CageModel) -> bool {
+        write_changed(cage, &self.indices, &self.start)
     }
 
-    /// 開始時の位置を移動前、いまの位置を移動後とする履歴のコマンド。
-    pub fn command(&self, cage: &CageModel) -> Command {
-        let after = self
+    /// 開始時の位置を移動前、いまの位置を移動後とする履歴のコマンド。どの頂点も開始時の位置から動いていなければ `None`。
+    pub fn command(&self, cage: &CageModel) -> Option<Command> {
+        let after: Vec<Vec3> = self
             .indices
             .iter()
             .zip(&self.start)
             .map(|(&i, &s)| cage.v.get(i).copied().unwrap_or(s))
             .collect();
-        Command::MoveVertices {
-            indices: self.indices.clone(),
-            before: self.start.clone(),
-            after,
-        }
+        let command = VertexMove::new(self.indices.clone(), self.start.clone(), after)?;
+        (!command.is_noop()).then_some(Command::MoveVertices(command))
     }
+}
+
+/// 範囲外の番号は無視する。いずれかの位置がビット単位で変わったら真。
+fn write_changed(cage: &mut CageModel, indices: &[usize], positions: &[Vec3]) -> bool {
+    let changed = indices
+        .iter()
+        .zip(positions)
+        .any(|(&i, &p)| cage.v.get(i).is_some_and(|&now| !same_bits(now, p)));
+    set_positions(cage, indices.iter().copied().zip(positions.iter().copied()));
+    changed
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -130,7 +169,7 @@ pub enum DragEnd {
     Click {
         clear_selection: bool,
     },
-    /// 移動を確定した。履歴に積む。
+    /// 動き出した移動を離した。位置が開始時から変わっていれば履歴に積む。
     Moved(MoveSession),
 }
 
@@ -166,7 +205,7 @@ impl Drag {
     /// 移動のドラッグ中なら、その拘束。
     pub fn move_constraint(&self) -> Option<Constraint> {
         match self {
-            Self::Move(m) => Some(m.session.constraint),
+            Self::Move(m) => Some(m.session.constraint()),
             _ => None,
         }
     }

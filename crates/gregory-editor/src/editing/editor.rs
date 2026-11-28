@@ -116,7 +116,7 @@ impl Editor {
     /// ハンドルでの移動中なら、つかんでいるハンドル。
     pub fn active_handle(&self) -> Option<Handle> {
         match self.drag() {
-            Drag::Move(m) => m.session.handle,
+            Drag::Move(m) => m.session.handle(),
             _ => None,
         }
     }
@@ -180,16 +180,16 @@ impl Editor {
         if self.is_dragging() || !pos.iter().all(|c| c.is_finite()) {
             return;
         }
-        let mut session = MoveSession::new(
+        let session = MoveSession::new(
             &self.cage,
             &self.selection.vertices(&self.cage),
             Constraint::from(handle),
         );
-        session.handle = Some(handle);
-        if let Handle::Plane(plane) = handle {
-            session.plane_origin = gizmo::plane_point(view, plane, session.center, pos);
-        }
-        self.drag = Drag::begin_move(pos, session);
+        let plane_origin = match handle {
+            Handle::Plane(plane) => gizmo::plane_point(view, plane, session.center(), pos),
+            Handle::Axis(_) => None,
+        };
+        self.drag = Drag::begin_move(pos, session.with_handle(handle, plane_origin));
     }
 
     /// 要素を押した。選択を変え、軸の固定に従う移動のドラッグに入る。実在しない要素は無視する。
@@ -225,17 +225,24 @@ impl Editor {
             DragStep::Move { total, pos } => {
                 if let Drag::Move(m) = &self.drag {
                     let s = &m.session;
-                    let delta =
-                        gizmo::move_delta(view, s.constraint, s.center, total, pos, s.plane_origin);
-                    s.apply(&mut self.cage, delta);
-                    self.bump();
+                    let delta = gizmo::move_delta(
+                        view,
+                        s.constraint(),
+                        s.center(),
+                        total,
+                        pos,
+                        s.plane_origin(),
+                    );
+                    if s.apply(&mut self.cage, delta) {
+                        self.bump();
+                    }
                 }
                 None
             }
         }
     }
 
-    /// 指を離した。移動なら履歴に積み、空所のクリックなら選択を解除する。
+    /// 指を離した。位置の変わった移動なら履歴に積み、空所のクリックなら選択を解除する。
     pub fn release(&mut self) {
         match self.drag.release() {
             DragEnd::Nothing => {}
@@ -245,16 +252,18 @@ impl Editor {
                 }
             }
             DragEnd::Moved(session) => {
-                let command = session.command(&self.cage);
-                self.history.push(command);
+                if let Some(command) = session.command(&self.cage) {
+                    self.history.push(command);
+                }
             }
         }
     }
 
     /// ドラッグを取り消す。動かした頂点は開始時の位置に戻し、履歴には積まない。
     pub fn cancel_drag(&mut self) {
-        if let Some(session) = self.drag.cancel() {
-            session.restore(&mut self.cage);
+        if let Some(session) = self.drag.cancel()
+            && session.restore(&mut self.cage)
+        {
             self.bump();
         }
     }

@@ -1,9 +1,9 @@
 use gregory_core::{Vec3, add, dot, mul, sub};
 use gregory_editor::camera::{CameraFrame, NEAR, OrbitCamera, Ray, ScreenView};
 use gregory_editor::editing::gizmo::{
-    AXIS_PICK_RADIUS, Axis, Constraint, GIZMO_PX, Gizmo, Handle, PLANE_INNER, PLANE_OUTER, Plane,
-    ScreenPos, constraint_for_lock, gizmo, move_delta, pick_handle, plane_point, point_in_quad,
-    ray_plane, segment_distance, selection_center,
+    AXIS_PICK_RADIUS, Axis, Constraint, GIZMO_PX, Gizmo, Handle, MIN_AXIS_SCREEN_LEN, PLANE_INNER,
+    PLANE_OUTER, Plane, ScreenPos, constraint_for_lock, gizmo, move_delta, pick_handle,
+    plane_point, point_in_quad, ray_plane, segment_distance, selection_center,
 };
 use proptest::prelude::*;
 
@@ -101,7 +101,7 @@ proptest! {
             return Err(TestCaseError::reject("カメラの後ろ"));
         };
         let sv = [p1.x - p0.x, p1.y - p0.y];
-        prop_assume!(sv[0].hypot(sv[1]) > 1.0);
+        prop_assume!(sv[0].hypot(sv[1]) > MIN_AXIS_SCREEN_LEN);
         let total = [lambda * sv[0] - mu * sv[1] / sv[0].hypot(sv[1]), lambda * sv[1] + mu * sv[0] / sv[0].hypot(sv[1])];
         let d = move_delta(&view, Constraint::Axis(axis), c, total, [0.0, 0.0], None);
         for other in Axis::ALL.into_iter().filter(|&a| a != axis) {
@@ -119,7 +119,7 @@ proptest! {
             return Err(TestCaseError::reject("カメラの後ろ"));
         };
         let sv = [p1.x - p0.x, p1.y - p0.y];
-        prop_assume!(sv[0].hypot(sv[1]) > 1.0);
+        prop_assume!(sv[0].hypot(sv[1]) > MIN_AXIS_SCREEN_LEN);
         let total = [-sv[1] * mu, sv[0] * mu];
         let d = move_delta(&view, Constraint::Axis(axis), c, total, [0.0, 0.0], None);
         prop_assert!(d.iter().all(|x| x.abs() < 1e-9 * (1.0 + mu.abs() * 100.0)), "{d:?}");
@@ -394,4 +394,45 @@ fn locks_and_handles_map_to_constraints() {
     assert_eq!(Plane::XY.normal(), Axis::Z);
     assert_eq!(Plane::YZ.normal(), Axis::X);
     assert_eq!(Plane::ZX.normal(), Axis::Y);
+}
+
+/// Z 軸をほぼ視線に沿わせ、中心の軸が画面上で短く見える視点。
+fn short_axis_view(c: Vec3, depth: f64, ex: f64, ey: f64) -> ScreenView {
+    let frame = CameraFrame {
+        eye: sub(c, [ex, ey, depth]),
+        right: [1.0, 0.0, 0.0],
+        up: [0.0, 1.0, 0.0],
+        forward: [0.0, 0.0, 1.0],
+    };
+    ScreenView::new(frame, 800.0, 600.0)
+}
+
+fn axis_screen_len(view: &ScreenView, c: Vec3, axis: Axis) -> Option<f64> {
+    let (p0, p1) = (view.project(c)?, view.project(add(c, axis.unit()))?);
+    Some((p1.x - p0.x).hypot(p1.y - p0.y))
+}
+
+proptest! {
+    #[test]
+    fn a_short_axis_on_screen_gives_no_axis_move(
+        c in center(), depth in 3.0f64..16.0, ex in -0.05f64..0.05, ey in -0.05f64..0.05,
+        total in [wild(), wild()],
+    ) {
+        let view = short_axis_view(c, depth, ex, ey);
+        let len = axis_screen_len(&view, c, Axis::Z).expect("前にある");
+        prop_assume!(len < MIN_AXIS_SCREEN_LEN);
+        let d = move_delta(&view, Constraint::Axis(Axis::Z), c, total, [0.0, 0.0], None);
+        prop_assert_eq!(d, [0.0; 3]);
+    }
+
+    #[test]
+    fn move_delta_is_always_finite(
+        cam in camera(), (w, h) in size(), c in center(), k in any_constraint(),
+        total in [wild(), wild()], pos in [wild(), wild()],
+        origin in proptest::option::of([wild(), wild(), wild()]),
+    ) {
+        let view = ScreenView::of(&cam, w, h);
+        let d = move_delta(&view, k, c, total, pos, origin);
+        prop_assert!(d.iter().all(|x| x.is_finite()), "{d:?}");
+    }
 }

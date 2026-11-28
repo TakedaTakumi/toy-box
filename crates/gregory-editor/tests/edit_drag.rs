@@ -149,18 +149,19 @@ proptest! {
         let s = session(&cage, &indices);
         s.apply(&mut cage, delta);
         // 同じ頂点が重複して指定されても、動かした先は開始位置 + delta。
-        for (&i, p) in s.indices.iter().zip(&s.start) {
+        for (&i, p) in s.indices().iter().zip(s.start()) {
             for k in 0..3 {
                 prop_assert!((cage.v[i][k] - (p[k] + delta[k])).abs() < 1e-12);
             }
         }
         match s.command(&cage) {
-            Command::MoveVertices { indices: ci, before, after } => {
-                prop_assert_eq!(&ci, &s.indices);
-                prop_assert_eq!(&before, &s.start);
-                let now: Vec<Vec3> = s.indices.iter().map(|&i| cage.v[i]).collect();
-                prop_assert_eq!(after, now);
+            Some(Command::MoveVertices(m)) => {
+                prop_assert_eq!(m.indices(), s.indices());
+                prop_assert_eq!(m.before(), s.start());
+                let now: Vec<Vec3> = s.indices().iter().map(|&i| cage.v[i]).collect();
+                prop_assert_eq!(m.after(), now.as_slice());
             }
+            None => prop_assert!(s.indices().iter().zip(s.start()).all(|(&i, p)| cage.v[i] == *p)),
             other => prop_assert!(false, "{other:?}"),
         }
         s.restore(&mut cage);
@@ -194,13 +195,13 @@ proptest! {
         let cage = Preset::Cube.make();
         let s = MoveSession::new(&cage, &indices, c);
         let want: Vec<usize> = indices.iter().copied().filter(|&i| i < 8).collect();
-        prop_assert_eq!(&s.indices, &want);
-        prop_assert_eq!(s.start.len(), want.len());
-        prop_assert_eq!(s.constraint, c);
-        prop_assert_eq!(s.handle, None);
-        prop_assert_eq!(s.plane_origin, None);
+        prop_assert_eq!(s.indices(), want.as_slice());
+        prop_assert_eq!(s.start().len(), want.len());
+        prop_assert_eq!(s.constraint(), c);
+        prop_assert_eq!(s.handle(), None);
+        prop_assert_eq!(s.plane_origin(), None);
         if want.is_empty() {
-            prop_assert_eq!(s.center, [0.0; 3]);
+            prop_assert_eq!(s.center(), [0.0; 3]);
         }
     }
 }
@@ -242,9 +243,7 @@ fn rotation_starts_immediately_without_a_threshold() {
 #[test]
 fn drag_state_accessors() {
     let cage = Preset::Cube.make();
-    let mut s = session(&cage, &[0]);
-    s.constraint = Constraint::Axis(Axis::Z);
-    s.handle = Some(Handle::Axis(Axis::Z));
+    let s = session(&cage, &[0]).with_handle(Handle::Axis(Axis::Z), None);
     let m = Drag::begin_move([0.0, 0.0], s);
     assert!(m.is_active() && m.is_moving());
     assert_eq!(m.move_constraint(), Some(Constraint::Axis(Axis::Z)));
@@ -259,7 +258,7 @@ fn session_center_is_the_mean_of_the_start_positions() {
     let cage = Preset::Cube.make();
     let s = session(&cage, &[0, 1]);
     let want: Vec3 = std::array::from_fn(|k| (cage.v[0][k] + cage.v[1][k]) / 2.0);
-    assert_eq!(s.center, want);
+    assert_eq!(s.center(), want);
 }
 
 #[test]
@@ -270,10 +269,11 @@ fn command_after_falls_back_to_start_when_the_cage_shrank() {
         v: vec![[0.0; 3]],
         ..CageModel::default()
     };
-    match s.command(&small) {
-        Command::MoveVertices { after, before, .. } => assert_eq!(after, before),
-        other => panic!("{other:?}"),
-    }
+    assert_eq!(
+        s.command(&small),
+        None,
+        "移動後が移動前と同じなので履歴に積まない"
+    );
 }
 
 fn any_bad_pos() -> impl Strategy<Value = [f64; 2]> {
@@ -331,4 +331,107 @@ proptest! {
         );
         prop_assert_eq!(Drag::begin_move(bad, session(&cage, &[0])).release(), DragEnd::Nothing);
     }
+}
+
+fn bits_eq(a: &[Vec3], b: &[Vec3]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(x, y)| x.iter().zip(y).all(|(p, q)| p.to_bits() == q.to_bits()))
+}
+
+fn odd_index() -> impl Strategy<Value = usize> {
+    prop_oneof![0usize..8, 8usize..40, Just(usize::MAX)]
+}
+
+fn odd_delta() -> impl Strategy<Value = Vec3> {
+    let c = prop_oneof![
+        4 => -5.0f64..5.0,
+        1 => Just(0.0),
+        1 => Just(-0.0),
+        1 => Just(1e-300),
+        1 => Just(f64::NAN),
+        1 => Just(f64::INFINITY),
+        1 => Just(f64::NEG_INFINITY),
+    ];
+    [c.clone(), c.clone(), c]
+}
+
+fn any_handle() -> impl Strategy<Value = Handle> {
+    prop_oneof![
+        Just(Handle::Axis(Axis::X)),
+        Just(Handle::Axis(Axis::Y)),
+        Just(Handle::Axis(Axis::Z)),
+        Just(Handle::Plane(Plane::XY)),
+        Just(Handle::Plane(Plane::YZ)),
+        Just(Handle::Plane(Plane::ZX)),
+    ]
+}
+
+fn origin() -> impl Strategy<Value = Option<Vec3>> {
+    proptest::option::of([-5.0f64..5.0, -5.0f64..5.0, -5.0f64..5.0])
+}
+
+proptest! {
+    #[test]
+    fn new_keeps_indices_and_start_the_same_length(indices in proptest::collection::vec(odd_index(), 0..12), c in constraint()) {
+        let s = MoveSession::new(&Preset::Cube.make(), &indices, c);
+        prop_assert_eq!(s.indices().len(), s.start().len());
+    }
+
+    #[test]
+    fn with_handle_sets_constraint_handle_and_plane_origin(
+        indices in proptest::collection::vec(odd_index(), 0..6), c in constraint(), h in any_handle(), o in origin(),
+    ) {
+        let s = MoveSession::new(&Preset::Cube.make(), &indices, c).with_handle(h, o);
+        prop_assert_eq!(s.constraint(), Constraint::from(h));
+        prop_assert_eq!(s.handle(), Some(h));
+        prop_assert_eq!(s.plane_origin(), o);
+        prop_assert_eq!(s.indices().len(), s.start().len());
+    }
+
+    #[test]
+    fn apply_and_restore_report_whether_any_bit_changed(
+        indices in proptest::collection::vec(odd_index(), 0..8), deltas in proptest::collection::vec(odd_delta(), 1..4),
+    ) {
+        let mut cage = Preset::Cube.make();
+        let s = session(&cage, &indices);
+        for d in deltas {
+            let before = cage.v.clone();
+            let reported = s.apply(&mut cage, d);
+            prop_assert_eq!(reported, !bits_eq(&before, &cage.v));
+            if !d.iter().all(|x| x.is_finite()) {
+                prop_assert!(!reported);
+                prop_assert!(bits_eq(&before, &cage.v));
+            }
+        }
+        let before = cage.v.clone();
+        let reported = s.restore(&mut cage);
+        prop_assert_eq!(reported, !bits_eq(&before, &cage.v));
+        prop_assert!(!s.restore(&mut cage));
+    }
+
+    #[test]
+    fn command_is_none_exactly_when_every_vertex_has_its_start_bits(
+        indices in proptest::collection::vec(0usize..8, 0..6), d in odd_delta(), undo in any::<bool>(),
+    ) {
+        let mut cage = Preset::Cube.make();
+        let s = session(&cage, &indices);
+        s.apply(&mut cage, d);
+        if undo {
+            s.restore(&mut cage);
+        }
+        let same = s.indices().iter().zip(s.start()).all(|(&i, p)| bits_eq(&[cage.v[i]], &[*p]));
+        prop_assert_eq!(s.command(&cage).is_none(), same);
+    }
+}
+
+#[test]
+fn command_distinguishes_signed_zero_and_ignores_identical_nan() {
+    let mut cage = Preset::Cube.make();
+    cage.v[0] = [0.0, f64::NAN, 1.0];
+    let s = session(&cage, &[0]);
+    assert_eq!(s.command(&cage), None, "同じビットの NaN は動いていない");
+    cage.v[0] = [-0.0, f64::NAN, 1.0];
+    assert!(s.command(&cage).is_some(), "0.0 と -0.0 は別の位置");
 }
