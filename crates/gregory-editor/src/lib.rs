@@ -2,7 +2,9 @@
 
 mod app;
 pub mod camera;
+pub mod editing;
 mod fonts;
+pub mod input_mapping;
 pub mod memo;
 pub mod mesh_buffers;
 pub mod palette;
@@ -10,6 +12,7 @@ pub mod panels;
 pub mod readouts;
 pub mod scene;
 pub mod settings;
+pub mod shortcuts;
 mod viewport;
 
 pub use app::GregoryEditorApp;
