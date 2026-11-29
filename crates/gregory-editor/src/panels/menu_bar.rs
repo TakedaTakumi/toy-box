@@ -16,26 +16,60 @@ pub fn show(
     egui::MenuBar::new().ui(ui, |ui| {
         ui.menu_button("編集", |ui| {
             let editable = !status.dragging;
-            let items = [
-                ("元に戻す", "Ctrl+Z", status.can_undo, EditAction::Undo),
-                (
-                    "やり直し",
-                    "Ctrl+Shift+Z",
-                    status.can_redo,
-                    EditAction::Redo,
-                ),
-                ("全選択", "Ctrl+A", true, EditAction::SelectAll),
-                ("選択解除", "Esc", true, EditAction::ClearSelection),
+            let mode = status.mode;
+            let groups: [&[(&str, &str, bool, EditAction)]; 3] = [
+                &[
+                    ("元に戻す", "Ctrl+Z", status.can_undo, EditAction::Undo),
+                    (
+                        "やり直し",
+                        "Ctrl+Shift+Z",
+                        status.can_redo,
+                        EditAction::Redo,
+                    ),
+                ],
+                &[
+                    ("全選択", "Ctrl+A", true, EditAction::SelectAll),
+                    ("選択解除", "Esc", true, EditAction::ClearSelection),
+                ],
+                &[
+                    (
+                        "押し出し",
+                        "E",
+                        EditAction::Extrude.available_in(mode),
+                        EditAction::Extrude,
+                    ),
+                    (
+                        "ループ分割",
+                        "L",
+                        EditAction::LoopCut.available_in(mode),
+                        EditAction::LoopCut,
+                    ),
+                    ("削除", "Delete", true, EditAction::Delete),
+                    (
+                        "折れ目の切り替え",
+                        "C",
+                        EditAction::ToggleCrease.available_in(mode),
+                        EditAction::ToggleCrease,
+                    ),
+                ],
             ];
-            for (i, (label, keys, enabled, action)) in items.into_iter().enumerate() {
-                if i == 2 {
+            for (g, items) in groups.into_iter().enumerate() {
+                if g > 0 {
                     ui.separator();
                 }
-                let button = Button::new(label).shortcut_text(keys);
-                if ui.add_enabled(editable && enabled, button).clicked() {
-                    actions.edit = Some(action);
-                    ui.close();
+                for &(label, keys, enabled, action) in items {
+                    let button = Button::new(label).shortcut_text(keys);
+                    if ui.add_enabled(editable && enabled, button).clicked() {
+                        actions.edit = Some(action);
+                        ui.close();
+                    }
                 }
+            }
+            ui.separator();
+            let mirror = Button::selectable(status.mirror, "ミラー編集").shortcut_text("M");
+            if ui.add_enabled(editable, mirror).clicked() {
+                actions.edit = Some(EditAction::SetMirror(!status.mirror));
+                ui.close();
             }
         });
         ui.menu_button("表示", |ui| {

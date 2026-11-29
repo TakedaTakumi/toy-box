@@ -5,11 +5,18 @@ use gregory_core::{PRESETS, SelectMode};
 
 use super::PanelActions;
 use crate::editing::gizmo::Axis;
+use crate::editing::ops::{EXTRUDE_RANGE, EXTRUDE_STEP};
 use crate::editing::selection::mode_label;
 use crate::editing::{EditAction, EditStatus};
 use crate::settings::{DisplaySettings, SUBDIVISION_RANGE, Shading};
 
-pub fn show(ui: &mut Ui, settings: &mut DisplaySettings, status: &EditStatus) -> PanelActions {
+/// `extrude_distance` は押し出し量。スライダーで変える。
+pub fn show(
+    ui: &mut Ui,
+    settings: &mut DisplaySettings,
+    status: &EditStatus,
+    extrude_distance: &mut f64,
+) -> PanelActions {
     let mut chosen: Option<EditAction> = None;
     let mut reset_camera = false;
     let mut edit = |action: EditAction| {
@@ -69,6 +76,21 @@ pub fn show(ui: &mut Ui, settings: &mut DisplaySettings, status: &EditStatus) ->
                         edit(EditAction::Redo);
                     }
                 });
+                ui.horizontal_wrapped(|ui| {
+                    for (action, label) in MESH_OPS {
+                        let enabled = editable && action.available_in(status.mode);
+                        if ui.add_enabled(enabled, Button::new(label)).clicked() {
+                            edit(action);
+                        }
+                    }
+                });
+                ui.add(
+                    Slider::new(extrude_distance, EXTRUDE_RANGE)
+                        .step_by(EXTRUDE_STEP)
+                        .fixed_decimals(2)
+                        .text("押し出し量"),
+                );
+                ui.weak("押し出しは面モード、ループ分割と折れ目は辺モードで使います");
             });
 
         CollapsingHeader::new("移動")
@@ -85,6 +107,11 @@ pub fn show(ui: &mut Ui, settings: &mut DisplaySettings, status: &EditStatus) ->
                     }
                 });
                 ui.weak("要素のドラッグを、選んだ軸の向きに限ります");
+                let mut mirror = status.mirror;
+                let checkbox = egui::Checkbox::new(&mut mirror, "ミラー編集（x=0 で左右対称）");
+                if ui.add_enabled(editable, checkbox).changed() {
+                    edit(EditAction::SetMirror(mirror));
+                }
             });
 
         CollapsingHeader::new("表示")
@@ -132,6 +159,14 @@ pub fn show(ui: &mut Ui, settings: &mut DisplaySettings, status: &EditStatus) ->
     }
 }
 
+/// 「編集」節のボタン：操作と表示名。
+const MESH_OPS: [(EditAction, &str); 4] = [
+    (EditAction::Extrude, "押し出し"),
+    (EditAction::LoopCut, "ループ分割"),
+    (EditAction::Delete, "削除"),
+    (EditAction::ToggleCrease, "折れ目の切り替え"),
+];
+
 const CONTROLS: &[(&str, &str)] = &[
     ("選択", "クリック"),
     ("選択に追加・解除", "Shift / Ctrl + クリック"),
@@ -145,5 +180,10 @@ const CONTROLS: &[(&str, &str)] = &[
     ("回転", "空所をドラッグ / 右・中ボタン / Alt + ドラッグ"),
     ("拡大縮小", "ホイール / ピンチ"),
     ("視点をリセット", "空所をダブルクリック"),
+    ("押し出し（面モード）", "E キー"),
+    ("ループ分割（辺モード）", "L キー"),
+    ("削除", "Delete / Backspace キー"),
+    ("折れ目の切り替え（辺モード）", "C キー"),
+    ("ミラー編集の切り替え", "M キー"),
     ("スムース / フラット", "S キー"),
 ];

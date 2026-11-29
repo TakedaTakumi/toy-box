@@ -4,6 +4,8 @@ use std::collections::VecDeque;
 
 use gregory_core::{CageModel, Vec3};
 
+use super::cage_diff::{CageDiff, CreaseToggle};
+
 /// 履歴に残す操作の上限（JS 試作と同じ）。
 pub const HISTORY_LIMIT: usize = 100;
 
@@ -55,22 +57,46 @@ pub enum Command {
         before: Box<CageModel>,
         after: Box<CageModel>,
     },
+    /// 押し出し・ループ分割・削除。変わった頂点・面・折れ目だけを持つ。
+    EditMesh(CageDiff),
+    /// 折れ目の切り替え。状態の変わった辺だけを持つ。
+    ToggleCreases(CreaseToggle),
 }
 
 impl Command {
-    /// 編集後の状態にする。範囲外の番号は無視する。
+    /// `before` から `after` への頂点と面の編集。何も変わらなければ `None`。
+    pub fn edit_mesh(before: &CageModel, after: &CageModel) -> Option<Self> {
+        let diff = CageDiff::between(before, after);
+        (!diff.is_empty()).then_some(Self::EditMesh(diff))
+    }
+
+    /// `before` から `after` への折れ目の切り替え（折れ目以外の違いは持たない）。折れ目が変わらなければ `None`。
+    pub fn toggle_creases(before: &CageModel, after: &CageModel) -> Option<Self> {
+        let toggle = CreaseToggle::between(&before.creases, &after.creases);
+        (!toggle.is_empty()).then_some(Self::ToggleCreases(toggle))
+    }
+
+    /// 編集後の状態にする。範囲外の番号は無視し、差分がケージと合わなければ何もしない。
     pub fn apply(&self, cage: &mut CageModel) {
         match self {
             Self::MoveVertices(m) => set_positions(cage, pairs(&m.indices, &m.after)),
             Self::ReplaceCage { after, .. } => cage.clone_from(after),
+            Self::EditMesh(diff) => {
+                diff.apply(cage);
+            }
+            Self::ToggleCreases(toggle) => toggle.toggle(cage),
         }
     }
 
-    /// 編集前の状態にする。範囲外の番号は無視する。
+    /// 編集前の状態にする。範囲外の番号は無視し、差分がケージと合わなければ何もしない。
     pub fn revert(&self, cage: &mut CageModel) {
         match self {
             Self::MoveVertices(m) => set_positions(cage, pairs(&m.indices, &m.before)),
             Self::ReplaceCage { before, .. } => cage.clone_from(before),
+            Self::EditMesh(diff) => {
+                diff.revert(cage);
+            }
+            Self::ToggleCreases(toggle) => toggle.toggle(cage),
         }
     }
 }
