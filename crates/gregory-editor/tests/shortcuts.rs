@@ -58,6 +58,11 @@ fn expected(key: Key, m: Modifiers) -> Option<Shortcut> {
         Key::Y => edit(EditAction::ToggleAxisLock(Axis::Y)),
         Key::Z => edit(EditAction::ToggleAxisLock(Axis::Z)),
         Key::S => Some(Shortcut::ToggleShading),
+        Key::E => edit(EditAction::Extrude),
+        Key::L => edit(EditAction::LoopCut),
+        Key::C => edit(EditAction::ToggleCrease),
+        Key::M => edit(EditAction::ToggleMirror),
+        Key::Delete | Key::Backspace => edit(EditAction::Delete),
         _ => None,
     }
 }

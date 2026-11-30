@@ -6,6 +6,7 @@ use egui::{CentralPanel, Event, Panel, Ui};
 use gregory_core::{CageModel, GregoryError, Selection};
 
 use crate::camera::OrbitCamera;
+use crate::editing::ops::edge_midpoints;
 use crate::editing::{EditAction, Editor};
 use crate::fonts;
 use crate::memo::Memo;
@@ -15,6 +16,7 @@ use crate::readouts::{FrameTimer, SceneStats};
 use crate::scene::{BuildKey, Scene, build_scene};
 use crate::settings::{DisplaySettings, Shading};
 use crate::shortcuts::{Shortcut, shortcut};
+use crate::toast::Toast;
 use crate::viewport::{self, GpuStatus, PointerState, SceneSource, ViewportContent};
 
 pub struct GregoryEditorApp {
@@ -29,6 +31,7 @@ pub struct GregoryEditorApp {
     geometry: Memo<(u64, Shading, Selection), Arc<SceneGeometry>>,
     frame_timer: FrameTimer,
     gpu: GpuStatus,
+    toast: Toast,
 }
 
 impl GregoryEditorApp {
@@ -49,6 +52,7 @@ impl GregoryEditorApp {
             geometry: Memo::default(),
             frame_timer: FrameTimer::default(),
             gpu,
+            toast: Toast::default(),
         }
     }
 
@@ -57,6 +61,7 @@ impl GregoryEditorApp {
         if ctx.egui_wants_keyboard_input() {
             return;
         }
+        let now = ctx.input(|i| i.time);
         let pressed: Vec<Shortcut> = ctx.input(|i| {
             i.events
                 .iter()
@@ -75,14 +80,49 @@ impl GregoryEditorApp {
             match s {
                 Shortcut::ToggleShading => self.settings.shading = self.settings.shading.toggled(),
                 // ドラッグ中の編集は Editor が受け付けない
-                Shortcut::Edit(action) => self.apply_edit(Some(action)),
+                Shortcut::Edit(action) => self.apply_edit(Some(action), now),
             }
         }
     }
 
-    fn apply_edit(&mut self, action: Option<EditAction>) {
-        if let Some(action) = action {
-            self.editor.apply(action);
+    fn apply_edit(&mut self, action: Option<EditAction>, now: f64) {
+        let Some(action) = action else {
+            return;
+        };
+        match action {
+            EditAction::LoopCut if !self.editor.is_dragging() => {
+                // JS 試作と同じく、組み立てた曲面の辺の曲線の中点で分ける
+                let mids = SceneCache::new(&mut self.scene, &self.settings)
+                    .scene(self.editor.cage(), self.editor.revision())
+                    .map(|scene| edge_midpoints(&scene.model));
+                self.editor.loop_cut(mids.as_ref());
+            }
+            action => {
+                self.editor.apply(action);
+            }
+        }
+        if let Some(notice) = self.editor.take_notice() {
+            self.toast.show(notice.message(), now);
+        }
+    }
+
+    /// 知らせを 3D ビューの下に重ねて出す。
+    fn show_toast(&self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        let Some(message) = self.toast.current(now) else {
+            return;
+        };
+        egui::Area::new(egui::Id::unique("toast"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -48.0])
+            .interactable(false)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.label(message);
+                });
+            });
+        if let Some(rest) = self.toast.remaining(now) {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(rest));
         }
     }
 
@@ -132,6 +172,7 @@ impl eframe::App for GregoryEditorApp {
         let (tools_min, tools_max) = panels::panel_width_range(screen_width, 150.0, 260.0);
         let (props_min, props_max) = panels::panel_width_range(screen_width, 150.0, 280.0);
         let mut actions = PanelActions::default();
+        let now = ctx.input(|i| i.time);
 
         let status = self.editor.status();
         Panel::top("menu_bar").show(ui, |ui| {
@@ -142,7 +183,7 @@ impl eframe::App for GregoryEditorApp {
                 &status,
             ));
         });
-        self.apply_edit(actions.edit.take());
+        self.apply_edit(actions.edit.take(), now);
 
         self.refresh_scene();
         let stats = match self.scene.value() {
@@ -154,14 +195,21 @@ impl eframe::App for GregoryEditorApp {
             panels::status_bar::show(ui, &status, stats, self.frame_timer.average_ms(), &self.gpu);
         });
 
+        let mut extrude_distance = self.editor.extrude_distance();
         Panel::left("tools")
             .resizable(true)
             .default_size(200.0)
             .size_range(tools_min..=tools_max)
             .show_collapsible(ui, &mut layout.tools_open, |ui| {
-                actions.merge(panels::tool_panel::show(ui, &mut self.settings, &status));
+                actions.merge(panels::tool_panel::show(
+                    ui,
+                    &mut self.settings,
+                    &status,
+                    &mut extrude_distance,
+                ));
             });
-        self.apply_edit(actions.edit.take());
+        self.editor.set_extrude_distance(extrude_distance);
+        self.apply_edit(actions.edit.take(), now);
 
         self.refresh_scene();
         let status = self.editor.status();
@@ -216,6 +264,7 @@ impl eframe::App for GregoryEditorApp {
                 &self.gpu,
             );
         });
+        self.show_toast(&ctx);
 
         // ビューやパネルでの変更は、このフレームの他のパネルにまだ出ていないため、もう1フレーム描く
         if self.settings != settings_before

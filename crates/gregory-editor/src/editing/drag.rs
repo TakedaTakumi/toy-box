@@ -2,19 +2,34 @@
 
 use gregory_core::{CageModel, Vec3, add};
 
+use std::collections::HashSet;
+
 use super::gizmo::{Constraint, Handle, ScreenPos, selection_center};
 use super::history::{Command, VertexMove, same_bits, set_positions};
+use super::mirror::{mirror_drivers, reflect_x};
 
 /// 移動のドラッグは、累計の移動量（|dx| + |dy|）がこれを超えてから動き出す。
 pub const MOVE_THRESHOLD: f64 = 3.0;
 /// 空所を押して離すまでの移動量がこれ未満なら、クリックとみなす。
 pub const CLICK_TOLERANCE: f64 = 4.0;
 
-/// 移動のドラッグで動かす頂点と、開始時の位置。`indices` と `start` の長さはいつも等しい。
+/// 移動で、頂点の新しい位置の決め方。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Follow {
+    /// 開始時の位置に移動量を足す。
+    Translate,
+    /// 移動量を足し、x を 0 に保つ（x=0 上で自分自身と対になる頂点）。
+    PinX,
+    /// `indices` の指定の番目（自分より前）の頂点の新しい位置を、x=0 の面で映す。
+    Reflect(usize),
+}
+
+/// 移動のドラッグで動かす頂点と、開始時の位置。`indices`・`start`・`follow` の長さはいつも等しい。
 #[derive(Clone, Debug, PartialEq)]
 pub struct MoveSession {
     indices: Vec<usize>,
     start: Vec<Vec3>,
+    follow: Vec<Follow>,
     center: Vec3,
     constraint: Constraint,
     handle: Option<Handle>,
@@ -31,9 +46,56 @@ impl MoveSession {
             .collect();
         let start: Vec<Vec3> = indices.iter().map(|&i| cage.v[i]).collect();
         let center = selection_center(&cage.v, &indices).unwrap_or([0.0; 3]);
+        let follow = vec![Follow::Translate; indices.len()];
         Self {
             indices,
             start,
+            follow,
+            center,
+            constraint,
+            handle: None,
+            plane_origin: None,
+        }
+    }
+
+    /// ミラー編集の移動。`vertices` のうち対の片方だけ（`mirror_drivers`）を動かし、その対の頂点は x を反転した位置に置く。
+    /// x=0 上の頂点は x を 0 に保つ。範囲外の番号は除き、中心は動かす頂点の開始時の位置の平均（なければ原点）。
+    pub fn mirrored(
+        cage: &CageModel,
+        vertices: &[usize],
+        pairs: &[Option<usize>],
+        constraint: Constraint,
+    ) -> Self {
+        let in_range: Vec<usize> = vertices
+            .iter()
+            .copied()
+            .filter(|&i| i < cage.v.len())
+            .collect();
+        let drivers = mirror_drivers(&in_range, pairs);
+        let mut used: HashSet<usize> = drivers.iter().copied().collect();
+        let mut indices = drivers.clone();
+        let mut follow = Vec::with_capacity(drivers.len() * 2);
+        let mut followers = Vec::new();
+        for (k, &v) in drivers.iter().enumerate() {
+            match pairs.get(v).copied().flatten() {
+                Some(m) if m == v => follow.push(Follow::PinX),
+                Some(m) if m < cage.v.len() && used.insert(m) => {
+                    follow.push(Follow::Translate);
+                    followers.push((m, k));
+                }
+                _ => follow.push(Follow::Translate),
+            }
+        }
+        for (m, k) in followers {
+            indices.push(m);
+            follow.push(Follow::Reflect(k));
+        }
+        let start: Vec<Vec3> = indices.iter().map(|&i| cage.v[i]).collect();
+        let center = selection_center(&cage.v, &drivers).unwrap_or([0.0; 3]);
+        Self {
+            indices,
+            start,
+            follow,
             center,
             constraint,
             handle: None,
@@ -58,6 +120,29 @@ impl MoveSession {
         &self.start
     }
 
+    /// 頂点ごとの新しい位置の決め方（`indices` と同じ順）。
+    pub fn follow(&self) -> &[Follow] {
+        &self.follow
+    }
+
+    /// 開始時の位置から `delta` だけ動かしたときの、各頂点の位置（`indices` と同じ順）。
+    pub fn positions(&self, delta: Vec3) -> Vec<Vec3> {
+        let mut moved: Vec<Vec3> = Vec::with_capacity(self.start.len());
+        for (&s, &rule) in self.start.iter().zip(&self.follow) {
+            let p = match rule {
+                Follow::Translate => add(s, delta),
+                Follow::PinX => {
+                    let mut p = add(s, delta);
+                    p[0] = 0.0;
+                    p
+                }
+                Follow::Reflect(k) => moved.get(k).map_or(s, |&q| reflect_x(q)),
+            };
+            moved.push(p);
+        }
+        moved
+    }
+
     pub fn center(&self) -> Vec3 {
         self.center
     }
@@ -80,8 +165,7 @@ impl MoveSession {
         if !delta.iter().all(|c| c.is_finite()) {
             return false;
         }
-        let moved: Vec<Vec3> = self.start.iter().map(|&p| add(p, delta)).collect();
-        write_changed(cage, &self.indices, &moved)
+        write_changed(cage, &self.indices, &self.positions(delta))
     }
 
     /// 開始時の位置に戻す。位置が変わったら真。

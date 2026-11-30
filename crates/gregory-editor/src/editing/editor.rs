@@ -1,10 +1,14 @@
-//! 編集の状態（ケージ・選択・履歴・ドラッグ・軸の固定）と、それを変える操作。
+//! 編集の状態（ケージ・選択・履歴・ドラッグ・軸の固定・ミラー・押し出し量）と、それを変える操作。
 
-use gregory_core::{CageModel, Preset, SelectMode, Vec3};
+use std::collections::HashMap;
+
+use gregory_core::{CageModel, EdgeKey, Preset, SelectMode, Vec3};
 
 use super::drag::{Drag, DragEnd, DragStep, MoveSession};
 use super::gizmo::{self, Axis, Constraint, Handle, ScreenPos, constraint_for_lock};
 use super::history::{Command, History};
+use super::mirror::MirrorIndex;
+use super::ops::{self, DEFAULT_EXTRUDE, Notice, OpResult, clamp_extrude};
 use super::selection::{EditSelection, Element};
 use crate::camera::ScreenView;
 
@@ -21,6 +25,27 @@ pub enum EditAction {
     /// 同じ軸なら自由に戻し、違えばその軸に固定する。
     ToggleAxisLock(Axis),
     NewShape(Preset),
+    /// 選んだ面を押し出す（面モードのみ）。
+    Extrude,
+    /// 選んだ辺の輪を、辺の両端の平均で分割する（辺モードのみ）。曲線の中点で分けるには `Editor::loop_cut` を使う。
+    LoopCut,
+    /// 選択に関わる面を削除する。
+    Delete,
+    /// 選んだ辺の折れ目を切り替える（辺モードのみ）。
+    ToggleCrease,
+    SetMirror(bool),
+    ToggleMirror,
+}
+
+impl EditAction {
+    /// 選択のモードで使える操作か（押し出しは面、ループ分割と折れ目は辺のみ。ほかはどのモードでも）。
+    pub fn available_in(self, mode: SelectMode) -> bool {
+        match self {
+            Self::Extrude => mode == SelectMode::Face,
+            Self::LoopCut | Self::ToggleCrease => mode == SelectMode::Edge,
+            _ => true,
+        }
+    }
 }
 
 /// パネルの表示に使う、編集の状態の要約。
@@ -34,6 +59,8 @@ pub struct EditStatus {
     pub can_undo: bool,
     pub can_redo: bool,
     pub dragging: bool,
+    pub mirror: bool,
+    pub extrude_distance: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -44,6 +71,9 @@ pub struct Editor {
     history: History,
     drag: Drag,
     axis_lock: Option<Axis>,
+    mirror: bool,
+    extrude_distance: f64,
+    notice: Option<Notice>,
 }
 
 impl Default for Editor {
@@ -61,6 +91,9 @@ impl Editor {
             history: History::default(),
             drag: Drag::Idle,
             axis_lock: None,
+            mirror: false,
+            extrude_distance: DEFAULT_EXTRUDE,
+            notice: None,
         }
     }
 
@@ -93,6 +126,26 @@ impl Editor {
         self.drag.is_active()
     }
 
+    pub fn mirror(&self) -> bool {
+        self.mirror
+    }
+
+    pub fn extrude_distance(&self) -> f64 {
+        self.extrude_distance
+    }
+
+    /// 押し出し量を範囲に丸めて設定する。有限でない値は無視する。
+    pub fn set_extrude_distance(&mut self, distance: f64) {
+        if let Some(d) = clamp_extrude(distance) {
+            self.extrude_distance = d;
+        }
+    }
+
+    /// 直前の `apply`・`loop_cut` で出た知らせを取り出す（取り出すと消える）。
+    pub fn take_notice(&mut self) -> Option<Notice> {
+        self.notice.take()
+    }
+
     pub fn status(&self) -> EditStatus {
         EditStatus {
             mode: self.selection.mode(),
@@ -105,12 +158,20 @@ impl Editor {
             can_undo: self.history.can_undo(),
             can_redo: self.history.can_redo(),
             dragging: self.is_dragging(),
+            mirror: self.mirror,
+            extrude_distance: self.extrude_distance,
         }
     }
 
-    /// 移動ハンドルの中心（選択した頂点の平均）。選択が空なら `None`。
+    /// 移動ハンドルの中心（選択した頂点の平均。ミラー編集では自分で選んだ側の頂点の平均）。選択が空なら `None`。
     pub fn gizmo_center(&self) -> Option<Vec3> {
-        gizmo::selection_center(&self.cage.v, &self.selection.vertices(&self.cage))
+        let primary = self.selection.primary_vertices(&self.cage);
+        let vertices = if self.mirror && !primary.is_empty() {
+            primary
+        } else {
+            self.selection.vertices(&self.cage)
+        };
+        gizmo::selection_center(&self.cage.v, &vertices)
     }
 
     /// ハンドルでの移動中なら、つかんでいるハンドル。
@@ -121,8 +182,9 @@ impl Editor {
         }
     }
 
-    /// 操作を行う。ドラッグ中は何もしない。状態が変わったら真。
+    /// 操作を行う。ドラッグ中は何もしない。状態が変わったら真。前の操作の知らせは消す。
     pub fn apply(&mut self, action: EditAction) -> bool {
+        self.notice = None;
         if self.is_dragging() {
             return false;
         }
@@ -157,7 +219,73 @@ impl Editor {
                 self.replace_cage(preset.make());
                 true
             }
+            EditAction::Extrude => {
+                let result =
+                    ops::extrude(&self.cage, self.selection.items(), self.extrude_distance);
+                self.commit(result, Command::edit_mesh)
+            }
+            EditAction::LoopCut => self.loop_cut(None),
+            EditAction::Delete => {
+                let result = ops::delete(&self.cage, self.selection.items());
+                self.commit(result, Command::edit_mesh)
+            }
+            EditAction::ToggleCrease => {
+                let result = ops::toggle_crease(&self.cage, self.selection.items());
+                self.commit(result, Command::toggle_creases)
+            }
+            EditAction::SetMirror(on) => self.set_mirror(on),
+            EditAction::ToggleMirror => self.set_mirror(!self.mirror),
         }
+    }
+
+    /// 選んだ辺の輪を分割する。`mids` は辺の分割位置（なければ両端の平均）。ドラッグ中は何もしない。状態が変わったら真。
+    pub fn loop_cut(&mut self, mids: Option<&HashMap<EdgeKey, Vec3>>) -> bool {
+        self.notice = None;
+        if self.is_dragging() {
+            return false;
+        }
+        let result = ops::loop_cut(&self.cage, self.selection.items(), mids);
+        self.commit(result, Command::edit_mesh)
+    }
+
+    /// ミラー編集を切り替える。有効にしたときは、自分で選んだ側のミラーの対を選択に足す。
+    fn set_mirror(&mut self, on: bool) -> bool {
+        if on == self.mirror {
+            return false;
+        }
+        self.mirror = on;
+        if on {
+            let mirror = MirrorIndex::new(&self.cage);
+            self.selection.add_mirror(&self.cage, &mirror);
+            self.notice = Some(Notice::MirrorOn);
+        } else {
+            self.selection.reset_primary();
+        }
+        true
+    }
+
+    /// 操作の結果をケージに反映し、差分を履歴に積む。受け付けなかった操作は知らせを残す。状態が変わったら真。
+    fn commit(
+        &mut self,
+        result: OpResult,
+        command: fn(&CageModel, &CageModel) -> Option<Command>,
+    ) -> bool {
+        let outcome = match result {
+            Ok(Some(outcome)) => outcome,
+            Ok(None) => return false,
+            Err(notice) => {
+                self.notice = Some(notice);
+                return false;
+            }
+        };
+        let Some(command) = command(&self.cage, &outcome.cage) else {
+            return false;
+        };
+        self.cage = outcome.cage;
+        self.history.push(command);
+        self.selection = EditSelection::from_items(outcome.selection);
+        self.bump();
+        true
     }
 
     /// ケージを置き換え、履歴に積む。モードは点に戻し、選択は空にする。
@@ -180,11 +308,7 @@ impl Editor {
         if self.is_dragging() || !pos.iter().all(|c| c.is_finite()) {
             return;
         }
-        let session = MoveSession::new(
-            &self.cage,
-            &self.selection.vertices(&self.cage),
-            Constraint::from(handle),
-        );
+        let session = self.move_session(Constraint::from(handle), None);
         let plane_origin = match handle {
             Handle::Plane(plane) => gizmo::plane_point(view, plane, session.center(), pos),
             Handle::Axis(_) => None,
@@ -200,13 +324,36 @@ impl Editor {
         {
             return;
         }
-        self.selection.press(element, additive);
-        let session = MoveSession::new(
-            &self.cage,
-            &self.selection.vertices(&self.cage),
-            constraint_for_lock(self.axis_lock),
-        );
+        let mirror = self.mirror.then(|| MirrorIndex::new(&self.cage));
+        match &mirror {
+            Some(m) => self
+                .selection
+                .press_mirrored(&self.cage, m, element, additive),
+            None => self.selection.press(element, additive),
+        }
+        let session = self.move_session(constraint_for_lock(self.axis_lock), mirror.as_ref());
         self.drag = Drag::begin_move(pos, session);
+    }
+
+    /// 選択を動かす移動。ミラー編集では、自分で選んだ側の頂点とそのミラーの対を動かす。
+    fn move_session(&self, constraint: Constraint, mirror: Option<&MirrorIndex>) -> MoveSession {
+        if !self.mirror {
+            return MoveSession::new(&self.cage, &self.selection.vertices(&self.cage), constraint);
+        }
+        let built;
+        let mirror = match mirror {
+            Some(m) => m,
+            None => {
+                built = MirrorIndex::new(&self.cage);
+                &built
+            }
+        };
+        MoveSession::mirrored(
+            &self.cage,
+            &self.selection.primary_vertices(&self.cage),
+            mirror.pairs(),
+            constraint,
+        )
     }
 
     /// 空所を押した。視点を回すドラッグに入る。

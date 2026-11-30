@@ -2,6 +2,8 @@
 
 use gregory_core::{CageModel, EdgeKey, SelectMode, Selection, convert_selection, edge_map};
 
+use super::mirror::MirrorIndex;
+
 /// 選択の対象になる1つの要素。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Element {
@@ -39,9 +41,12 @@ pub fn mode_label(mode: SelectMode) -> &'static str {
 }
 
 /// 選択のモードと、選んだ要素（選んだ順）。
+///
+/// `primary` は、ミラー編集で自分で選んだ側の要素（ミラーで足した対の要素を含まない）。ミラー編集でなければ `items` と同じ。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EditSelection {
     items: Selection,
+    primary: Selection,
 }
 
 impl Default for EditSelection {
@@ -52,7 +57,18 @@ impl Default for EditSelection {
 
 impl EditSelection {
     pub fn new(mode: SelectMode) -> Self {
-        Self { items: empty(mode) }
+        Self {
+            items: empty(mode),
+            primary: empty(mode),
+        }
+    }
+
+    /// 要素をそのまま選択にする（ミラーの区別はしない）。
+    pub fn from_items(items: Selection) -> Self {
+        Self {
+            primary: items.clone(),
+            items,
+        }
     }
 
     pub fn mode(&self) -> SelectMode {
@@ -61,6 +77,11 @@ impl EditSelection {
 
     pub fn items(&self) -> &Selection {
         &self.items
+    }
+
+    /// ミラー編集で自分で選んだ側の要素。
+    pub fn primary(&self) -> &Selection {
+        &self.primary
     }
 
     pub fn len(&self) -> usize {
@@ -76,12 +97,7 @@ impl EditSelection {
     }
 
     pub fn contains(&self, element: Element) -> bool {
-        match (&self.items, element) {
-            (Selection::Vertices(v), Element::Vertex(x)) => v.contains(&x),
-            (Selection::Edges(e), Element::Edge(x)) => e.contains(&x),
-            (Selection::Faces(f), Element::Face(x)) => f.contains(&x),
-            _ => false,
-        }
+        contains(&self.items, element)
     }
 
     /// クリックでの選択。追加なら、選択済みの要素は外し、未選択なら足す。追加でなければ、その要素だけにする。
@@ -90,14 +106,76 @@ impl EditSelection {
         if element.mode() != self.mode() {
             return;
         }
+        self.click_group(element, &[element], additive);
+    }
+
+    /// ミラー編集でのクリックの選択。要素とそのミラーの対を、まとめて足すか外す。対は `primary` には入れない。
+    pub fn click_mirrored(
+        &mut self,
+        cage: &CageModel,
+        mirror: &MirrorIndex,
+        element: Element,
+        additive: bool,
+    ) {
+        if element.mode() != self.mode() {
+            return;
+        }
+        let mut group = vec![element];
+        group.extend(mirror.element(cage, element));
+        self.click_group(element, &group, additive);
+    }
+
+    /// ミラー編集で要素を押したときの選択。選択済みの要素を修飾なしで押し、それが自分で選んだ側でなければ、自分で選んだ側を映した側に替える。
+    pub fn press_mirrored(
+        &mut self,
+        cage: &CageModel,
+        mirror: &MirrorIndex,
+        element: Element,
+        additive: bool,
+    ) {
+        if !additive && self.contains(element) {
+            if !contains(&self.primary, element) {
+                self.primary = mirrored(cage, mirror, &self.primary);
+            }
+            return;
+        }
+        self.click_mirrored(cage, mirror, element, additive);
+    }
+
+    /// 自分で選んだ側のミラーの対を、選択に足す。
+    pub fn add_mirror(&mut self, cage: &CageModel, mirror: &MirrorIndex) {
+        let pairs = mirrored(cage, mirror, &self.primary);
+        for element in elements(&pairs) {
+            if !contains(&self.items, element) {
+                push(&mut self.items, element);
+            }
+        }
+    }
+
+    /// 自分で選んだ側を、いまの選択全体にする。
+    pub fn reset_primary(&mut self) {
+        self.primary = self.items.clone();
+    }
+
+    fn click_group(&mut self, element: Element, group: &[Element], additive: bool) {
         let selected = self.contains(element);
         if !additive {
-            self.items = empty(self.mode());
+            self.clear();
         }
         if additive && selected {
-            self.remove(element);
+            for &g in group {
+                remove(&mut self.items, g);
+                remove(&mut self.primary, g);
+            }
         } else {
-            self.push(element);
+            for &g in group {
+                if !contains(&self.items, g) {
+                    push(&mut self.items, g);
+                }
+            }
+            if !contains(&self.primary, element) {
+                push(&mut self.primary, element);
+            }
         }
     }
 
@@ -113,6 +191,7 @@ impl EditSelection {
     pub fn set_mode(&mut self, cage: &CageModel, mode: SelectMode) {
         if mode != self.mode() {
             self.items = convert_selection(cage, &self.items, mode);
+            self.reset_primary();
         }
     }
 
@@ -122,16 +201,26 @@ impl EditSelection {
             SelectMode::Edge => Selection::Edges(edge_map(&cage.f).keys().collect()),
             SelectMode::Face => Selection::Faces((0..cage.f.len()).collect()),
         };
+        self.reset_primary();
     }
 
     /// モードは変えずに、選択を空にする。
     pub fn clear(&mut self) {
         self.items = empty(self.mode());
+        self.primary = empty(self.mode());
     }
 
     /// 選択に含まれる頂点（重複なし、範囲外は除く）。
     pub fn vertices(&self, cage: &CageModel) -> Vec<usize> {
         gregory_core::selection_vertices(cage, &self.items)
+            .into_iter()
+            .filter(|&v| v < cage.v.len())
+            .collect()
+    }
+
+    /// 自分で選んだ側に含まれる頂点（重複なし、範囲外は除く）。
+    pub fn primary_vertices(&self, cage: &CageModel) -> Vec<usize> {
+        gregory_core::selection_vertices(cage, &self.primary)
             .into_iter()
             .filter(|&v| v < cage.v.len())
             .collect()
@@ -144,24 +233,54 @@ impl EditSelection {
             _ => None,
         }
     }
+}
 
-    fn push(&mut self, element: Element) {
-        match (&mut self.items, element) {
-            (Selection::Vertices(v), Element::Vertex(x)) => v.push(x),
-            (Selection::Edges(e), Element::Edge(x)) => e.push(x),
-            (Selection::Faces(f), Element::Face(x)) => f.push(x),
-            _ => {}
+fn contains(items: &Selection, element: Element) -> bool {
+    match (items, element) {
+        (Selection::Vertices(v), Element::Vertex(x)) => v.contains(&x),
+        (Selection::Edges(e), Element::Edge(x)) => e.contains(&x),
+        (Selection::Faces(f), Element::Face(x)) => f.contains(&x),
+        _ => false,
+    }
+}
+
+fn push(items: &mut Selection, element: Element) {
+    match (items, element) {
+        (Selection::Vertices(v), Element::Vertex(x)) => v.push(x),
+        (Selection::Edges(e), Element::Edge(x)) => e.push(x),
+        (Selection::Faces(f), Element::Face(x)) => f.push(x),
+        _ => {}
+    }
+}
+
+fn remove(items: &mut Selection, element: Element) {
+    match (items, element) {
+        (Selection::Vertices(v), Element::Vertex(x)) => v.retain(|&y| y != x),
+        (Selection::Edges(e), Element::Edge(x)) => e.retain(|&y| y != x),
+        (Selection::Faces(f), Element::Face(x)) => f.retain(|&y| y != x),
+        _ => {}
+    }
+}
+
+fn elements(items: &Selection) -> Vec<Element> {
+    match items {
+        Selection::Vertices(v) => v.iter().map(|&x| Element::Vertex(x)).collect(),
+        Selection::Edges(e) => e.iter().map(|&x| Element::Edge(x)).collect(),
+        Selection::Faces(f) => f.iter().map(|&x| Element::Face(x)).collect(),
+    }
+}
+
+/// 要素それぞれのミラーの対（対のないものは除き、重複は除く）。モードは `items` と同じ。
+fn mirrored(cage: &CageModel, mirror: &MirrorIndex, items: &Selection) -> Selection {
+    let mut out = empty(items.mode());
+    for element in elements(items) {
+        if let Some(m) = mirror.element(cage, element)
+            && !contains(&out, m)
+        {
+            push(&mut out, m);
         }
     }
-
-    fn remove(&mut self, element: Element) {
-        match (&mut self.items, element) {
-            (Selection::Vertices(v), Element::Vertex(x)) => v.retain(|&y| y != x),
-            (Selection::Edges(e), Element::Edge(x)) => e.retain(|&y| y != x),
-            (Selection::Faces(f), Element::Face(x)) => f.retain(|&y| y != x),
-            _ => {}
-        }
-    }
+    out
 }
 
 fn empty(mode: SelectMode) -> Selection {

@@ -13,6 +13,7 @@ pub mod readouts;
 pub mod scene;
 pub mod settings;
 pub mod shortcuts;
+pub mod toast;
 mod viewport;
 
 pub use app::GregoryEditorApp;
