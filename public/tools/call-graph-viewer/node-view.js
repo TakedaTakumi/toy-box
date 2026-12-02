@@ -1,0 +1,227 @@
+// node-layout.js の結果を、ノードエディタ風の SVG として描く。パン・ズーム、選択、「中に入る」操作の通知を持つ。
+// 色や線の太さは、ページの CSS（.nv-* のクラス）で決める
+import { HEADER_H } from './node-layout.js';
+
+const NS = 'http://www.w3.org/2000/svg';
+const MIN_ZOOM = 0.15;
+const MAX_ZOOM = 3;
+const MAX_FIT_ZOOM = 1.2;
+const DOUBLE_CLICK_MS = 400;
+const DRAG_THRESHOLD = 4;
+
+function el(name, attrs = {}, text) {
+  const e = document.createElementNS(NS, name);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, String(v));
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+// handlers: { onSelect(id), onEnter(id), onBackground() }
+export function createNodeView(container, handlers = {}) {
+  const { onSelect = () => {}, onEnter = () => {}, onBackground = () => {} } = handlers;
+
+  const svg = el('svg', { class: 'nv', role: 'group' });
+  const pattern = el('pattern', { id: 'nv-grid', width: 24, height: 24, patternUnits: 'userSpaceOnUse' });
+  pattern.append(el('path', { d: 'M 24 0 L 0 0 0 24', class: 'nv-grid-line', fill: 'none' }));
+  svg.append(el('defs'), el('rect', { class: 'nv-bg', width: '100%', height: '100%', fill: 'url(#nv-grid)' }));
+  svg.firstChild.append(pattern);
+  const viewport = el('g', { class: 'nv-viewport' });
+  const wiresG = el('g');
+  const nodesG = el('g');
+  viewport.append(wiresG, nodesG);
+  svg.append(viewport);
+  container.replaceChildren(svg);
+
+  let model = null;
+  let selected = null;
+  const nodeEls = new Map();
+  let wireEls = [];
+
+  // --- 表示位置（パン・ズーム）---
+  let k = 1;
+  let tx = 0;
+  let ty = 0;
+  const apply = () => {
+    viewport.setAttribute('transform', `translate(${tx} ${ty}) scale(${k})`);
+    pattern.setAttribute('patternTransform', `translate(${tx} ${ty}) scale(${k})`);
+  };
+  const local = (clientX, clientY) => {
+    const r = svg.getBoundingClientRect();
+    return { x: clientX - r.left, y: clientY - r.top };
+  };
+  const zoomAt = (x, y, factor) => {
+    const nk = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, k * factor));
+    const f = nk / k;
+    tx = x - (x - tx) * f;
+    ty = y - (y - ty) * f;
+    k = nk;
+    apply();
+  };
+
+  function fit() {
+    const b = model && model.bounds;
+    if (!b || !(b.width > 0) || !(b.height > 0)) return;
+    const r = svg.getBoundingClientRect();
+    const w = r.width || 800;
+    const h = r.height || 500;
+    const margin = 24;
+    k = Math.max(MIN_ZOOM, Math.min((w - 2 * margin) / b.width, (h - 2 * margin) / b.height, MAX_FIT_ZOOM));
+    tx = (w - b.width * k) / 2 - b.x * k;
+    ty = (h - b.height * k) / 2 - b.y * k;
+    apply();
+  }
+
+  const pointers = new Map();
+  let panned = false;
+  let downAt = null;
+  const onWheel = (ev) => {
+    ev.preventDefault();
+    const p = local(ev.clientX, ev.clientY);
+    zoomAt(p.x, p.y, Math.exp(-ev.deltaY * 0.0015));
+  };
+  const onDown = (ev) => {
+    pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+    if (pointers.size === 1) {
+      panned = false;
+      downAt = { x: ev.clientX, y: ev.clientY };
+    }
+  };
+  // ポインタをキャプチャすると、ノードの click が届かなくなるので、window で移動を受ける
+  const onMove = (ev) => {
+    const prev = pointers.get(ev.pointerId);
+    if (!prev) return;
+    const cur = { x: ev.clientX, y: ev.clientY };
+    if (pointers.size === 1) {
+      if (!panned && Math.hypot(cur.x - downAt.x, cur.y - downAt.y) > DRAG_THRESHOLD) panned = true;
+      if (panned) {
+        tx += cur.x - prev.x;
+        ty += cur.y - prev.y;
+        apply();
+      }
+    } else if (pointers.size === 2) {
+      const other = [...pointers.entries()].find(([id]) => id !== ev.pointerId)[1];
+      const before = Math.hypot(prev.x - other.x, prev.y - other.y);
+      const after = Math.hypot(cur.x - other.x, cur.y - other.y);
+      const c = local((cur.x + other.x) / 2, (cur.y + other.y) / 2);
+      tx += (cur.x - prev.x) / 2;
+      ty += (cur.y - prev.y) / 2;
+      if (before > 0 && after > 0) zoomAt(c.x, c.y, after / before);
+      panned = true;
+    }
+    pointers.set(ev.pointerId, cur);
+  };
+  const onUp = (ev) => pointers.delete(ev.pointerId);
+  svg.addEventListener('wheel', onWheel, { passive: false });
+  svg.addEventListener('pointerdown', onDown);
+  window.addEventListener('pointermove', onMove);
+  window.addEventListener('pointerup', onUp);
+  window.addEventListener('pointercancel', onUp);
+
+  // --- 選択 ---
+  function select(id) {
+    selected = id;
+    svg.classList.toggle('has-sel', id !== null);
+    const near = new Set(id === null ? [] : [id]);
+    for (const w of wireEls) {
+      const hl = id !== null && (w.from === id || w.to === id);
+      w.el.classList.toggle('hl', hl);
+      if (hl) {
+        near.add(w.from);
+        near.add(w.to);
+      }
+    }
+    for (const [nid, g] of nodeEls) {
+      g.classList.toggle('selected', nid === id);
+      g.classList.toggle('near', near.has(nid));
+    }
+  }
+
+  let lastClick = { id: null, at: 0 };
+  const clickNode = (id) => {
+    if (panned) return;
+    const now = performance.now();
+    if (lastClick.id === id && now - lastClick.at < DOUBLE_CLICK_MS) {
+      lastClick = { id: null, at: 0 };
+      onEnter(id);
+      return;
+    }
+    lastClick = { id, at: now };
+    select(id);
+    onSelect(id);
+  };
+  svg.addEventListener('click', (ev) => {
+    if (panned || ev.target.closest('.nv-node')) return;
+    select(null);
+    onBackground();
+  });
+
+  // --- 描画 ---
+  const arrow = (p, cls) => el('polygon', { class: `nv-pin exec ${cls || ''}`, points: `${p.x - 6},${p.y - 6} ${p.x + 5},${p.y} ${p.x - 6},${p.y + 6}` });
+  const dot = (p) => el('circle', { class: 'nv-pin data', cx: p.x, cy: p.y, r: 4 });
+
+  function drawNode(n) {
+    const g = el('g', {
+      class: `nv-node kind-${n.kind}${n.unreachable ? ' unreach' : ''}`,
+      tabindex: 0,
+      role: 'button',
+      'aria-label': `${n.header} ${n.bodyLines.map((l) => l.text).join(' ')}（${n.line}行目）`,
+    });
+    g.append(el('rect', { class: 'nv-card', x: n.x, y: n.y, width: n.width, height: n.height, rx: 7 }));
+    g.append(el('rect', { class: 'nv-head', x: n.x, y: n.y, width: n.width, height: HEADER_H, rx: 7 }));
+    g.append(el('rect', { class: 'nv-head', x: n.x, y: n.y + HEADER_H - 7, width: n.width, height: 7 }));
+    g.append(el('text', { class: 'nv-head-text', x: n.x + 10, y: n.y + HEADER_H / 2, 'dominant-baseline': 'central' }, n.header));
+    g.append(el('text', { class: 'nv-line', x: n.x + n.width - 10, y: n.y + HEADER_H / 2, 'text-anchor': 'end', 'dominant-baseline': 'central' }, `L${n.line}`));
+    if (n.inPin) g.append(arrow(n.inPin));
+    for (const p of n.outPins) {
+      g.append(arrow(p));
+      if (p.label) g.append(el('text', { class: 'nv-pin-label', x: p.x - 12, y: p.y, 'text-anchor': 'end', 'dominant-baseline': 'central' }, p.label));
+    }
+    for (const l of n.bodyLines) g.append(el('text', { class: 'nv-code', x: l.x, y: l.y }, l.text));
+    for (const r of n.rows) {
+      g.append(el('text', { class: `nv-row nv-${r.type}`, x: r.x, y: r.y, 'dominant-baseline': 'central' }, r.text));
+      if (r.pin) g.append(dot(r.pin));
+    }
+    g.addEventListener('click', () => clickNode(n.id));
+    g.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'Enter' && ev.key !== ' ') return;
+      ev.preventDefault();
+      if (ev.shiftKey) {
+        onEnter(n.id);
+        return;
+      }
+      select(n.id);
+      onSelect(n.id);
+    });
+    return g;
+  }
+
+  function render(next) {
+    model = next;
+    wiresG.replaceChildren();
+    nodesG.replaceChildren();
+    nodeEls.clear();
+    wireEls = [];
+    for (const w of next.wires) {
+      const path = el('path', { class: `nv-wire wire-${w.kind}`, d: w.d });
+      wiresG.append(path);
+      wireEls.push({ el: path, from: w.from, to: w.to });
+    }
+    for (const n of next.nodes) {
+      const g = drawNode(n);
+      nodesG.append(g);
+      nodeEls.set(n.id, g);
+    }
+    selected = null;
+    svg.classList.remove('has-sel');
+    fit();
+  }
+
+  function destroy() {
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onUp);
+    window.removeEventListener('pointercancel', onUp);
+    svg.remove();
+  }
+
+  return { render, select, fit, destroy, svg, getSelected: () => selected };
+}
