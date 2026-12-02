@@ -21,6 +21,7 @@
   --node-module: #eef0f4;
   --node-module-line: #5b6b82;
   --node-ext: #f4f5f7;
+  --nv-head-ink: #ffffff;
   --flow-branch: #6d4ad8;
   --flow-branch-bg: #efeafd;
   --node-ext-line: #8593a8;
@@ -50,6 +51,7 @@
     --node-module: #243044;
     --node-module-line: #9aabc2;
     --node-ext: #1d283a;
+    --nv-head-ink: #0f1722;
     --flow-branch: #b69cff;
     --flow-branch-bg: #2a2150;
     --node-ext-line: #7b8ca5;
@@ -84,11 +86,43 @@ textarea:focus-visible, button:focus-visible { outline: 2px solid var(--sel); ou
 #info button.line { padding: 0 6px; margin: 0 2px; font-family: var(--mono); font-size: 0.75rem; }
 #warnings { margin: 0; padding: 6px 10px 6px 26px; border-top: 1px solid var(--line); font-size: 0.75rem; color: var(--warn); max-height: 6.5em; overflow: auto; }
 #warnings:empty { display: none; }
-.legend { display: inline-flex; gap: 10px; }
+.legend { display: inline-flex; flex-wrap: wrap; gap: 4px 10px; }
 .crumbs { display: none; flex-wrap: wrap; gap: 4px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--line); font-size: 0.8125rem; }
 .crumbs .name { font-family: var(--mono); font-weight: 700; }
 .crumbs .sep { color: var(--muted); }
 body[data-view="flow"] .crumbs { display: flex; }
+.nv { width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; font-family: var(--mono); font-size: 12px; }
+.nv-grid-line { stroke: var(--line); stroke-width: 1; opacity: 0.6; }
+.nv-card { fill: var(--surface); stroke: var(--line); stroke-width: 1.2; }
+.nv-head { fill: var(--muted); }
+.nv-head-text { fill: var(--nv-head-ink); font-weight: 700; }
+.nv-line { fill: var(--nv-head-ink); opacity: 0.75; font-size: 10px; }
+.kind-start .nv-head, .kind-end .nv-head { fill: var(--accent); }
+.kind-start .nv-head-text, .kind-end .nv-head-text, .kind-start .nv-line, .kind-end .nv-line { fill: var(--on-accent); }
+.kind-branch .nv-head, .kind-case .nv-head { fill: var(--flow-branch); }
+.kind-loop .nv-head { fill: var(--node-line); }
+.kind-jump .nv-head { fill: var(--node-method-line); }
+.kind-try .nv-head, .kind-catch .nv-head, .kind-finally .nv-head, .kind-nested .nv-head { fill: var(--node-ext-line); }
+.nv-code { fill: var(--ink); white-space: pre; }
+.nv-row { fill: var(--ink); font-size: 11.5px; white-space: pre; }
+.nv-call { font-weight: 700; }
+.nv-arg { fill: var(--muted); }
+.nv-more, .nv-nested { fill: var(--muted); font-style: italic; }
+.nv-pin.exec { fill: var(--ink); stroke: var(--surface); stroke-width: 1; }
+.nv-pin.data { fill: var(--node-line); stroke: var(--surface); stroke-width: 1; }
+.nv-pin-label { fill: var(--muted); font-size: 11px; }
+.nv-wire { fill: none; stroke: var(--ink); stroke-opacity: 0.55; stroke-width: 1.8; }
+.wire-loop { stroke: var(--node-line); stroke-opacity: 0.85; }
+.wire-exception { stroke: var(--warn); stroke-opacity: 0.9; stroke-dasharray: 6 4; }
+.wire-fallthrough { stroke-dasharray: 3 4; }
+.nv-wire.hl { stroke: var(--sel); stroke-opacity: 1; stroke-width: 3; }
+.nv-node { cursor: pointer; outline: none; }
+.nv-node:focus-visible .nv-card { stroke: var(--sel); stroke-width: 2.5; }
+.nv-node.selected .nv-card { stroke: var(--sel); stroke-width: 3; }
+.nv-node.unreach { opacity: 0.5; }
+.nv-node.unreach .nv-card { stroke-dasharray: 4 3; }
+.nv.has-sel .nv-node:not(.near) { opacity: 0.35; }
+.nv.has-sel .nv-wire:not(.hl) { opacity: 0.2; }
 body[data-view="flow"] .calls-only, body:not([data-view="flow"]) .flow-only { display: none; }
 #info button.enter { margin-left: 6px; padding: 0 8px; font-size: 0.75rem; }
 .bar label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
@@ -115,7 +149,7 @@ body[data-view="flow"] .calls-only, body:not([data-view="flow"]) .flow-only { di
       <span class="legend flow-only">
         <span><i style="border-color:var(--flow-branch);background:var(--flow-branch-bg)"></i>分岐</span>
         <span><i style="border-color:var(--node-line);background:var(--node)"></i>ループ</span>
-        <span><i style="border-color:var(--node-method-line);background:var(--node-method)"></i>return・throw・break・continue</span>
+        <span><i style="border-color:var(--node-method-line);background:var(--node-method)"></i>return・throw など</span>
         <span><i style="border-color:var(--node-ext-line);background:var(--node-ext);border-style:dashed"></i>try・入れ子の関数</span>
       </span>
       <span class="legend calls-only">
@@ -139,6 +173,8 @@ body[data-view="flow"] .calls-only, body:not([data-view="flow"]) .flow-only { di
 <script type="module">
 import { analyze, PARSER_OPTIONS } from './analyze.js';
 import { buildFlow } from './flow.js';
+import { layoutNodes, makeDagreLayout } from './node-layout.js';
+import { createNodeView } from './node-view.js';
 import { countLines, lineRange } from './lines.js';
 import { visibleGraph, nextEdgeLine, initialJump } from './graph-view.js';
 
@@ -185,6 +221,8 @@ let cy = null;
 let lastResult = { nodes: [], edges: [], calls: [], warnings: [] };
 // 中に入った関数の道筋。空なら呼び出しグラフを表示している
 let trail = [];
+let nodeView = null;
+let flowById = new Map();
 let nodeById = new Map();
 // 解決できた呼び出しの、呼び出し式の位置 → 接続先のノード ID
 let callTargets = new Map();
@@ -204,19 +242,6 @@ function styleSheet() {
     { selector: 'edge[?external]', style: { 'line-style': 'dashed', 'line-color': css('--node-ext-line'), 'target-arrow-color': css('--node-ext-line') } },
     { selector: '.sel', style: { 'border-color': css('--sel'), 'border-width': 4 } },
     { selector: 'edge.hl', style: { 'line-color': css('--sel'), 'target-arrow-color': css('--sel'), width: 3 } },
-    { selector: 'node[?flow]', style: {
-      label: 'data(text)', 'text-wrap': 'wrap', 'text-max-width': 280, shape: 'rectangle', width: 'data(w)', height: 'data(h)', 'font-size': 11.5,
-      'background-color': css('--surface'), 'border-color': css('--muted'), 'border-width': 1.5,
-    } },
-    { selector: 'node[?flow][kind = "start"], node[?flow][kind = "end"]', style: { shape: 'round-rectangle', 'background-color': css('--accent'), color: css('--on-accent'), 'border-color': css('--accent') } },
-    { selector: 'node[?flow][kind = "branch"], node[?flow][kind = "case"]', style: { shape: 'cut-rectangle', 'background-color': css('--flow-branch-bg'), 'border-color': css('--flow-branch'), 'border-width': 2 } },
-    { selector: 'node[?flow][kind = "loop"]', style: { shape: 'barrel', 'background-color': css('--node'), 'border-color': css('--node-line'), 'border-width': 2 } },
-    { selector: 'node[?flow][kind = "jump"]', style: { shape: 'round-tag', 'background-color': css('--node-method'), 'border-color': css('--node-method-line'), 'border-width': 2 } },
-    { selector: 'node[?flow][kind = "try"], node[?flow][kind = "catch"], node[?flow][kind = "finally"], node[?flow][kind = "nested"]', style: { shape: 'round-rectangle', 'background-color': css('--node-ext'), 'border-color': css('--node-ext-line'), 'border-style': 'dashed' } },
-    { selector: 'node.unreach', style: { opacity: 0.45, 'border-style': 'dotted' } },
-    { selector: 'edge[label]', style: { label: 'data(label)', 'font-size': 10, color: css('--muted'), 'text-background-color': css('--surface'), 'text-background-opacity': 1, 'text-background-padding': 2 } },
-    { selector: 'edge[kind = "exception"], edge[kind = "fallthrough"]', style: { 'line-style': 'dashed', 'line-color': css('--warn'), 'target-arrow-color': css('--warn') } },
-    { selector: 'edge[kind = "loop"]', style: { 'line-color': css('--node-line'), 'target-arrow-color': css('--node-line') } },
     { selector: '.dim', style: { opacity: 0.25 } },
   ];
 }
@@ -246,6 +271,10 @@ function showStat() {
 function render(result) {
   lastResult = result;
   trail = [];
+  if (nodeView) {
+    nodeView.destroy();
+    nodeView = null;
+  }
   document.body.dataset.view = 'calls';
   $('crumbs').replaceChildren();
   $('graph').setAttribute('aria-label', '関数呼び出しグラフ');
@@ -280,8 +309,9 @@ function render(result) {
 function clearSelection() {
   jumpState = initialJump;
   if (cy) cy.elements().removeClass('sel hl dim');
+  if (nodeView) nodeView.select(null);
   $('info').textContent = trail.length > 0
-    ? 'ノードでその文の位置を表示します。呼び出しや ƒ のボタン（またはダブルクリック）で、その関数の中に入れます'
+    ? 'ノードでその文の位置を表示します。呼び出しや ƒ のボタン（またはダブルクリック）で、その関数の中に入れます。ドラッグで移動、ホイールかピンチで拡大縮小'
     : 'ノードで定義の位置、矢印で呼び出しの位置をソース欄に表示します。ノードのダブルクリックで、関数の中を見られます';
 }
 
@@ -421,45 +451,37 @@ function updateCrumbs() {
   });
 }
 
-function flowSize(text) {
-  const lines = text.split('\n');
-  const maxLen = Math.max(...lines.map((l) => l.length));
-  const w = Math.min(300, Math.max(64, maxLen * 7 + 28));
-  const rows = lines.reduce((n, l) => n + Math.max(1, Math.ceil((l.length * 7) / (w - 28))), 0);
-  return { w, h: rows * 15 + 16 };
-}
+const flowLayout = () => (typeof dagre !== 'undefined' ? makeDagreLayout(dagre) : undefined);
 
 function renderFlow(entry, flow) {
   document.body.dataset.view = 'flow';
   $('graph').setAttribute('aria-label', `${entry.name} の制御フロー`);
-  if (cy) cy.destroy();
-  const elements = [
-    ...flow.nodes.map((n) => {
-      const calls = n.calls.length > 0 ? `\n→ ${n.calls.map((c) => c.text).join(', ')}${n.callsMore > 0 ? ` ほか${n.callsMore}件` : ''}` : '';
-      const nested = n.kind !== 'nested' && n.nested.length > 0 ? `\n${n.nested.map((x) => x.label).join(', ')}${n.nestedMore > 0 ? ` ほか${n.nestedMore}件` : ''}` : '';
-      const clip = (t) => (t.length > 90 ? t.slice(0, 90) + '…' : t);
-      const text = n.label + clip(calls) + clip(nested);
-      return { data: { id: n.id, name: text, text, kind: n.kind, line: n.line, endLine: n.endLine, flow: true, calls: n.calls, callsMore: n.callsMore, nested: n.nested, nestedMore: n.nestedMore, ...flowSize(text) }, classes: n.unreachable ? 'unreach' : '' };
-    }),
-    ...flow.edges.map((e, i) => ({ data: { id: 'e' + i, source: e.from, target: e.to, kind: e.kind, label: e.label } })),
-  ];
-  cy = cytoscape({
-    container: $('graph'), elements, style: styleSheet(),
-    layout: { name: 'dagre', rankDir: 'TB', nodeSep: 30, rankSep: 36, fit: false, padding: 20 },
+  if (cy) {
+    cy.destroy();
+    cy = null;
+  }
+  if (nodeView) nodeView.destroy();
+  flowById = new Map(flow.nodes.map((n) => [n.id, n]));
+  const model = layoutNodes(flow, flowLayout());
+  nodeView = createNodeView($('graph'), {
+    onSelect: (id) => selectFlowNode(flowById.get(id)),
+    onEnter: (id) => enterFromFlowNode(flowById.get(id)),
+    onBackground: clearSelection,
   });
-  fitView();
-  cy.on('tap', 'node', (ev) => selectFlowNode(ev.target));
-  cy.on('dbltap', 'node', (ev) => {
-    const targets = flowTargets(ev.target.data());
-    if (targets.length === 1) enterFlow(targets[0].entry);
-  });
-  cy.on('tap', (ev) => { if (ev.target === cy) clearSelection(); });
+  nodeView.render(model);
 
   const count = flow.nodes.filter((n) => n.kind !== 'start' && n.kind !== 'end').length;
   setStat(`${entry.name}：文 ${count} 件`);
-  $('warnings').replaceChildren(...flow.warnings.map((w) => Object.assign(document.createElement('li'), { textContent: (w.line ? `${w.line}行目: ` : '') + w.message })));
+  const warnings = [...flow.warnings, ...model.warnings];
+  $('warnings').replaceChildren(...warnings.map((w) => Object.assign(document.createElement('li'), { textContent: (w.line ? `${w.line}行目: ` : '') + w.message })));
   updateCrumbs();
   clearSelection();
+}
+
+// ダブルクリックで中に入れるのは、中に入れる先が 1 つだけのとき
+function enterFromFlowNode(d) {
+  const targets = d ? flowTargets(d) : [];
+  if (targets.length === 1) enterFlow(targets[0].entry);
 }
 
 // その文から、中に入れる関数（解決できた呼び出し先と、入れ子の関数）
@@ -468,7 +490,7 @@ function flowTargets(d) {
   for (const call of d.calls || []) {
     for (const id of callTargets.get(call.offset) || []) {
       const t = nodeById.get(id);
-      if (t && t.range) out.push({ label: `→ ${call.text}`, title: t.name, entry: { name: t.name, range: t.range, kind: t.kind } });
+      if (t && t.range) out.push({ label: `→ ${call.text}`, title: t.name, offset: call.offset, entry: { name: t.name, range: t.range, kind: t.kind } });
     }
   }
   for (const nested of d.nested || []) {
@@ -477,24 +499,21 @@ function flowTargets(d) {
   return out;
 }
 
-function selectFlowNode(node) {
-  cy.elements().removeClass('sel hl dim');
-  node.addClass('sel');
-  node.connectedEdges().addClass('hl');
-  cy.elements().not(node.closedNeighborhood()).addClass('dim');
-  const d = node.data();
+function selectFlowNode(d) {
+  if (!d) return;
   const info = $('info');
   info.replaceChildren();
   const head = document.createElement('div');
   const nm = document.createElement('span');
   nm.className = 'name';
-  nm.textContent = d.text.split('\n')[0];
+  nm.textContent = d.label;
   head.append(nm, ' ', lineButton(d.line));
   if (d.endLine > d.line) head.append(`〜${d.endLine}行`);
   info.append(head);
   const targets = flowTargets(d);
-  const callsUnresolved = (d.calls || []).filter((c) => !callTargets.has(c.offset));
-  if ((d.calls || []).length > 0 || (d.nested || []).length > 0) {
+  const enterable = new Set(targets.map((t) => t.offset));
+  const callsUnresolved = (d.calls || []).filter((c) => !enterable.has(c.offset));
+  if (targets.length > 0 || callsUnresolved.length > 0) {
     const row = document.createElement('div');
     row.append('呼び出し・入れ子の関数: ');
     for (const t of targets) row.append(enterButton(t.label, t.entry, t.title), ' ');
@@ -592,7 +611,7 @@ document.addEventListener('keydown', (ev) => {
   if (ev.key === 'Escape' && trail.length > 0) goTo(trail.length - 1);
 });
 $('showExt').addEventListener('change', () => { if (trail.length === 0) render(lastResult); });
-$('fit').addEventListener('click', fitView);
+$('fit').addEventListener('click', () => (nodeView ? nodeView.fit() : fitView()));
 $('sample').addEventListener('click', () => { src.value = SAMPLE; run(); });
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => cy && cy.style(styleSheet()));
 
