@@ -1,12 +1,14 @@
 // ソースから関数呼び出しグラフを作る。パーサは外から渡す（Babel の File ノードを返す関数）ので、DOM にもパーサにも依存しない
+import { childNodes, calleeText } from './ast-util.js';
+import { normalizeLineBreaks } from './normalize.js';
+
+export { MAX_CALLEE_TEXT } from './ast-util.js';
 
 export const MAX_SOURCE_LENGTH = 500_000;
 export const MAX_NODES = 500;
 export const MAX_EXTERNAL_NODES = 100;
 export const MAX_EDGES = 3000;
 export const MAX_DEPTH = 400;
-export const MAX_CALLEE_TEXT = 60;
-const MAX_CALLEE_KEY = 2000;
 export const PARSER_OPTIONS = Object.freeze({
   sourceType: 'module',
   plugins: ['typescript', 'jsx'],
@@ -15,15 +17,11 @@ export const PARSER_OPTIONS = Object.freeze({
 
 const TOP_LEVEL_ID = '(top-level)';
 const DEFAULT_EXPORT_NAME = '(default)';
-const SKIP_KEYS = new Set(['loc', 'extra', 'leadingComments', 'trailingComments', 'innerComments', 'comments', 'tokens', 'errors']);
 const FUNCTION_VALUE_TYPES = new Set(['ArrowFunctionExpression', 'FunctionExpression']);
 const ANONYMOUS_FUNCTION_TYPES = new Set(['ArrowFunctionExpression', 'FunctionExpression', 'ObjectMethod']);
 const CALL_TYPES = new Set(['CallExpression', 'OptionalCallExpression', 'NewExpression']);
 
-// 行番号を、画面の行（\n 区切り）に揃える。Babel は単独の \r や U+2028/2029 も改行と数えるので、長さを変えずに置き換える
-const normalizeLineBreaks = (text) => text.replace(/\r(?!\n)/g, '\n').replace(/[\u2028\u2029]/g, ' ');
-
-const emptyResult = (warnings) => ({ nodes: [], edges: [], warnings, stats: { unresolvedCalls: 0 } });
+const emptyResult = (warnings) => ({ nodes: [], edges: [], calls: [], warnings, stats: { unresolvedCalls: 0 } });
 
 // 変数名 → クラス名（型が不明な変数は null にして、外側の同名変数を隠す）
 class Scope {
@@ -83,18 +81,6 @@ function bindParams(fnNode, scope) {
   for (const param of fnNode.params || []) bindPattern(param, scope);
 }
 
-function* childNodes(node) {
-  for (const k of Object.keys(node)) {
-    if (SKIP_KEYS.has(k)) continue;
-    const v = node[k];
-    if (Array.isArray(v)) {
-      for (const x of v) if (x && typeof x.type === 'string') yield x;
-    } else if (v && typeof v.type === 'string') {
-      yield v;
-    }
-  }
-}
-
 function describeCallee(call, className, scope) {
   const callee = call.callee;
   if (!callee) return null;
@@ -112,15 +98,6 @@ function describeCallee(call, className, scope) {
     }
   }
   return null;
-}
-
-// key は外部ノードの集約用（表示名と違い、切り詰めを最小限にする）、display は表示用
-function calleeText(source, call) {
-  const c = call.callee;
-  if (!c || typeof c.start !== 'number' || typeof c.end !== 'number') return { key: '(不明)', display: '(不明)' };
-  const text = source.slice(c.start, Math.min(c.end, c.start + MAX_CALLEE_KEY)).replace(/\s+/g, ' ').trim();
-  const label = call.type === 'NewExpression' ? 'new ' + text : text;
-  return { key: label, display: label.length > MAX_CALLEE_TEXT ? label.slice(0, MAX_CALLEE_TEXT) + '…' : label };
 }
 
 // parse: (source: string) => Babel の File ノード
@@ -159,13 +136,16 @@ export function analyze(source, parse, options = {}) {
   const rawCalls = [];
   const classes = new Map();
 
-  const nodeAt = (name, kind, astNode) => {
+  // range は関数本体の位置（制御フローを作るときに、同じ関数を見つけるために使う）
+  const nodeAt = (name, kind, astNode, fnNode = null) => {
     const line = astNode.loc ? astNode.loc.start.line : 1;
     const column = astNode.loc ? astNode.loc.start.column : 0;
-    return { id: `${name}@${line}:${column}`, name, kind, line };
+    const node = { id: `${name}@${line}:${column}`, name, kind, line };
+    if (fnNode && Number.isInteger(fnNode.start) && Number.isInteger(fnNode.end)) node.range = [fnNode.start, fnNode.end];
+    return node;
   };
-  const define = (name, kind, astNode) => {
-    const node = nodeAt(name, kind, astNode);
+  const define = (name, kind, astNode, fnNode = astNode) => {
+    const node = nodeAt(name, kind, astNode, fnNode);
     nodes.push(node);
     return node.id;
   };
@@ -202,7 +182,7 @@ export function analyze(source, parse, options = {}) {
             || (init && init.type === 'NewExpression' && init.callee.type === 'Identifier' ? init.callee.name : null);
           ctx.scope.set(node.id.name, declared);
           if (init && FUNCTION_VALUE_TYPES.has(init.type)) {
-            const fnId = define(node.id.name, 'function', node);
+            const fnId = define(node.id.name, 'function', node, init);
             visitChildren(init, enterFunction(init, fnId, ctx));
             return;
           }
@@ -245,7 +225,7 @@ export function analyze(source, parse, options = {}) {
       case 'ClassPrivateProperty': {
         const name = node.computed ? null : keyName(node.key);
         if (name && ctx.className && node.value && FUNCTION_VALUE_TYPES.has(node.value.type)) {
-          const fnId = define(`${ctx.className}.${name}`, 'method', node);
+          const fnId = define(`${ctx.className}.${name}`, 'method', node, node.value);
           visitChildren(node.value, enterFunction(node.value, fnId, ctx, true));
           return;
         }
@@ -272,6 +252,7 @@ export function analyze(source, parse, options = {}) {
             text: callee.display,
             textKey: callee.key,
             line: node.loc ? node.loc.start.line : 0,
+            offset: node.callee && Number.isInteger(node.callee.start) ? node.callee.start : node.start,
           });
         }
     }
@@ -336,6 +317,7 @@ export function analyze(source, parse, options = {}) {
   };
 
   const unresolved = [];
+  const resolvedCalls = [];
   let unresolvedCalls = 0;
   for (const call of rawCalls) {
     let targets = call.key ? byName.get(call.key) : null;
@@ -354,6 +336,7 @@ export function analyze(source, parse, options = {}) {
       unresolved.push({ from, text: call.text, textKey: call.textKey, line: call.line });
       continue;
     }
+    resolvedCalls.push({ from, offset: call.offset, to: [...targets] });
     for (const to of targets) addEdge(from, to, call.line);
   }
   if (nodes.length > kept.length) {
@@ -387,11 +370,11 @@ export function analyze(source, parse, options = {}) {
   }
   const edges = [...edgeMap.values()];
   const usedIds = new Set(edges.flatMap((e) => [e.from, e.to]));
-  if (usedIds.has(TOP_LEVEL_ID)) kept.unshift({ id: TOP_LEVEL_ID, name: TOP_LEVEL_ID, kind: 'module', line: 1 });
+  if (usedIds.has(TOP_LEVEL_ID)) kept.unshift({ id: TOP_LEVEL_ID, name: TOP_LEVEL_ID, kind: 'module', line: 1, range: [0, text.length] });
 
   if (unresolvedCalls > 0) {
     warnings.push({ type: 'unresolved-calls', message: `呼び出し先を特定できなかった呼び出しが ${unresolvedCalls} 件あります（外部ライブラリ・動的呼び出しなど）` });
   }
 
-  return { nodes: [...kept, ...externalNodes.filter((n) => usedIds.has(n.id))], edges, warnings, stats: { unresolvedCalls } };
+  return { nodes: [...kept, ...externalNodes.filter((n) => usedIds.has(n.id))], edges, calls: resolvedCalls, warnings, stats: { unresolvedCalls } };
 }

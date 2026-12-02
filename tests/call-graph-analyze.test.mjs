@@ -495,3 +495,50 @@ test('解析に渡すソースは、改行の置き換えで長さが変わら�
   assert.equal(received.length, src.length);
   assert.equal(received, 'a b\nc\r\nd ');
 });
+
+test('関数のノードは、関数本体の範囲を持ち、その範囲のソースが関数になっている', () => {
+  const src = 'function a() {}\nconst b = (x) => x;\nclass C { m() {} f = () => 1; }\nexport default function () {}';
+  const r = run(src);
+  const text = (name) => { const n = r.nodes.find((x) => x.name === name); return src.slice(n.range[0], n.range[1]); };
+  assert.equal(text('a'), 'function a() {}');
+  assert.equal(text('b'), '(x) => x');
+  assert.equal(text('C.m'), 'm() {}');
+  assert.equal(text('C.f'), '() => 1');
+  assert.equal(text('(default)'), 'function () {}');
+  assert.deepEqual(r.nodes.find((n) => n.name === '(top-level)'), undefined);
+});
+
+test('(top-level) は、ソース全体の範囲を持つ', () => {
+  const src = 'function a() {}\na();';
+  const top = run(src).nodes.find((n) => n.name === '(top-level)');
+  assert.deepEqual(top.range, [0, src.length]);
+});
+
+test('解決できた呼び出しだけを、呼び出し式の位置と接続先の組で返す', () => {
+  const src = 'function f() { g(); console.log(1); new K(); }\nfunction g() {}\nclass K {}';
+  const r = run(src);
+  const idOf = (name) => r.nodes.find((n) => n.name === name).id;
+  assert.deepEqual(r.calls.map((c) => src.slice(c.offset, c.offset + 1)), ['g', 'K']);
+  assert.deepEqual(r.calls.map((c) => c.to), [[idOf('g')], [idOf('K.constructor')]]);
+  assert.ok(r.calls.every((c) => c.from === idOf('f')));
+});
+
+test('同名の関数が複数あるときは、呼び出し 1 つに接続先を全て並べる', () => {
+  const r = run('function f() {}\nfunction g() { function f() {} f(); }');
+  assert.equal(r.calls.length, 1);
+  assert.equal(r.calls[0].to.length, 2);
+});
+
+test('任意の呼び出し関係で、calls の接続元・接続先は、必ずノードに存在し、矢印の数と整合する', () => {
+  fc.assert(fc.property(callGraph, (g) => {
+    const r = run(toSource(g));
+    const ids = new Set(r.nodes.map((n) => n.id));
+    for (const c of r.calls) assert.ok(ids.has(c.from) && c.to.every((t) => ids.has(t)));
+    assert.equal(r.calls.length, g.calls.length);
+    assert.equal(new Set(r.calls.map((c) => c.offset)).size, r.calls.length);
+  }), { numRuns: 100 });
+});
+
+test('エラー時の結果にも、calls を含める', () => {
+  for (const r of [run(null), run('x'.repeat(MAX_SOURCE_LENGTH + 1)), run('function ( {')]) assert.deepEqual(r.calls, []);
+});
