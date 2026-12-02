@@ -6,6 +6,7 @@ export const MAX_EXTERNAL_NODES = 100;
 export const MAX_EDGES = 3000;
 export const MAX_DEPTH = 400;
 export const MAX_CALLEE_TEXT = 60;
+const MAX_CALLEE_KEY = 2000;
 export const PARSER_OPTIONS = Object.freeze({
   sourceType: 'module',
   plugins: ['typescript', 'jsx'],
@@ -18,6 +19,9 @@ const SKIP_KEYS = new Set(['loc', 'extra', 'leadingComments', 'trailingComments'
 const FUNCTION_VALUE_TYPES = new Set(['ArrowFunctionExpression', 'FunctionExpression']);
 const ANONYMOUS_FUNCTION_TYPES = new Set(['ArrowFunctionExpression', 'FunctionExpression', 'ObjectMethod']);
 const CALL_TYPES = new Set(['CallExpression', 'OptionalCallExpression', 'NewExpression']);
+
+// 行番号を、画面の行（\n 区切り）に揃える。Babel は単独の \r や U+2028/2029 も改行と数えるので、長さを変えずに置き換える
+const normalizeLineBreaks = (text) => text.replace(/\r(?!\n)/g, '\n').replace(/[\u2028\u2029]/g, ' ');
 
 const emptyResult = (warnings) => ({ nodes: [], edges: [], warnings, stats: { unresolvedCalls: 0 } });
 
@@ -50,11 +54,33 @@ function typeNameOf(annotation) {
   return null;
 }
 
-function bindParams(fnNode, scope) {
-  for (const param of fnNode.params || []) {
-    const p = param && param.type === 'AssignmentPattern' ? param.left : param;
-    if (p && p.type === 'Identifier') scope.set(p.name, typeNameOf(p.typeAnnotation));
+// 分割代入・レスト引数の中の変数も、型が不明なものとして登録し、外側の同名変数を隠す
+function bindPattern(pattern, scope) {
+  if (!pattern) return;
+  switch (pattern.type) {
+    case 'Identifier':
+      scope.set(pattern.name, typeNameOf(pattern.typeAnnotation));
+      break;
+    case 'AssignmentPattern':
+      bindPattern(pattern.left, scope);
+      break;
+    case 'RestElement':
+      bindPattern(pattern.argument, scope);
+      break;
+    case 'ObjectPattern':
+      for (const prop of pattern.properties || []) bindPattern(prop.type === 'RestElement' ? prop : prop.value, scope);
+      break;
+    case 'ArrayPattern':
+      for (const el of pattern.elements || []) bindPattern(el, scope);
+      break;
+    case 'TSParameterProperty':
+      bindPattern(pattern.parameter, scope);
+      break;
   }
+}
+
+function bindParams(fnNode, scope) {
+  for (const param of fnNode.params || []) bindPattern(param, scope);
 }
 
 function* childNodes(node) {
@@ -73,7 +99,7 @@ function describeCallee(call, className, scope) {
   const callee = call.callee;
   if (!callee) return null;
   if (call.type === 'NewExpression') {
-    return callee.type === 'Identifier' ? { key: callee.name + '.constructor', newClass: callee.name } : null;
+    return callee.type === 'Identifier' ? { key: callee.name + '.constructor', fallbackKey: callee.name, newClass: callee.name } : null;
   }
   if (callee.type === 'Identifier') return { key: callee.name };
   if (callee.type === 'MemberExpression' || callee.type === 'OptionalMemberExpression') {
@@ -88,12 +114,13 @@ function describeCallee(call, className, scope) {
   return null;
 }
 
+// key は外部ノードの集約用（表示名と違い、切り詰めを最小限にする）、display は表示用
 function calleeText(source, call) {
   const c = call.callee;
-  if (!c || typeof c.start !== 'number' || typeof c.end !== 'number') return '(不明)';
-  const text = source.slice(c.start, c.end).replace(/\s+/g, ' ').trim();
+  if (!c || typeof c.start !== 'number' || typeof c.end !== 'number') return { key: '(不明)', display: '(不明)' };
+  const text = source.slice(c.start, Math.min(c.end, c.start + MAX_CALLEE_KEY)).replace(/\s+/g, ' ').trim();
   const label = call.type === 'NewExpression' ? 'new ' + text : text;
-  return label.length > MAX_CALLEE_TEXT ? label.slice(0, MAX_CALLEE_TEXT) + '…' : label;
+  return { key: label, display: label.length > MAX_CALLEE_TEXT ? label.slice(0, MAX_CALLEE_TEXT) + '…' : label };
 }
 
 // parse: (source: string) => Babel の File ノード
@@ -112,9 +139,10 @@ export function analyze(source, parse, options = {}) {
   const maxNodes = limit(opts.maxNodes, MAX_NODES);
   const maxEdges = limit(opts.maxEdges, MAX_EDGES);
 
+  const text = normalizeLineBreaks(source);
   let ast;
   try {
-    ast = parse(source);
+    ast = parse(text);
   } catch (e) {
     const line = e && e.loc ? e.loc.line : undefined;
     return emptyResult([{ type: 'parse-error', message: String((e && e.message) || e), line }]);
@@ -143,10 +171,12 @@ export function analyze(source, parse, options = {}) {
   };
 
   // 関数の本体用の文脈。引数の型注釈を新しいスコープに登録する
-  const enterFunction = (fnNode, fnId, ctx) => {
+  // this を引き継ぐのは、アロー関数と、クラスのメンバー（keepThis）だけ。function 式などは this が変わる
+  const enterFunction = (fnNode, fnId, ctx, keepThis = false) => {
     const scope = new Scope(ctx.scope);
     bindParams(fnNode, scope);
-    return { fnId, className: ctx.className, scope };
+    const className = keepThis || fnNode.type === 'ArrowFunctionExpression' ? ctx.className : null;
+    return { fnId, className, scope };
   };
 
   // ctx: { fnId: 呼び出し元の関数ID, className: this のクラス名, scope: 変数の型 }
@@ -180,8 +210,16 @@ export function analyze(source, parse, options = {}) {
             visit(init, ctx, { className: node.id.name });
             return;
           }
+        } else {
+          bindPattern(node.id, ctx.scope);
         }
         break;
+      }
+      case 'CatchClause': {
+        const scope = new Scope(ctx.scope);
+        bindPattern(node.param, scope);
+        visitChildren(node, { ...ctx, scope });
+        return;
       }
       case 'ClassDeclaration':
       case 'ClassExpression': {
@@ -198,7 +236,7 @@ export function analyze(source, parse, options = {}) {
         if (name && ctx.className) {
           if (name === 'constructor' && classes.has(ctx.className)) classes.get(ctx.className).hasConstructor = true;
           const fnId = define(`${ctx.className}.${name}`, 'method', node);
-          visitChildren(node, enterFunction(node, fnId, ctx));
+          visitChildren(node, enterFunction(node, fnId, ctx, true));
           return;
         }
         break;
@@ -208,7 +246,7 @@ export function analyze(source, parse, options = {}) {
         const name = node.computed ? null : keyName(node.key);
         if (name && ctx.className && node.value && FUNCTION_VALUE_TYPES.has(node.value.type)) {
           const fnId = define(`${ctx.className}.${name}`, 'method', node);
-          visitChildren(node.value, enterFunction(node.value, fnId, ctx));
+          visitChildren(node.value, enterFunction(node.value, fnId, ctx, true));
           return;
         }
         break;
@@ -225,11 +263,14 @@ export function analyze(source, parse, options = {}) {
         }
         if (CALL_TYPES.has(node.type)) {
           const target = describeCallee(node, ctx.className, ctx.scope);
+          const callee = calleeText(text, node);
           rawCalls.push({
             from: ctx.fnId,
             key: target ? target.key : null,
+            fallbackKey: target && target.fallbackKey ? target.fallbackKey : null,
             newClass: target && target.newClass ? target.newClass : null,
-            text: calleeText(source, node),
+            text: callee.display,
+            textKey: callee.key,
             line: node.loc ? node.loc.start.line : 0,
           });
         }
@@ -268,9 +309,9 @@ export function analyze(source, parse, options = {}) {
   }
 
   const kept = nodes.slice(0, maxNodes);
-  if (nodes.length > kept.length) {
-    warnings.push({ type: 'node-limit', message: `関数が多すぎるため、先頭の ${kept.length} 件だけ表示します（全 ${nodes.length} 件）` });
-  }
+  // 上限で省いた関数は、外部の呼び出しと見分けられるよう、名前を覚えておく
+  const omittedNames = new Set(nodes.slice(maxNodes).map((n) => n.name));
+  let omittedCalls = 0;
   const keptIds = new Set(kept.map((n) => n.id));
 
   const byName = new Map();
@@ -297,39 +338,48 @@ export function analyze(source, parse, options = {}) {
   const unresolved = [];
   let unresolvedCalls = 0;
   for (const call of rawCalls) {
-    const targets = call.key ? byName.get(call.key) : null;
+    let targets = call.key ? byName.get(call.key) : null;
+    if (!targets && call.fallbackKey) targets = byName.get(call.fallbackKey);
     const from = call.from === null ? TOP_LEVEL_ID : call.from;
     if (call.from !== null && !keptIds.has(call.from)) {
-      unresolvedCalls++;
+      omittedCalls++;
       continue;
     }
     if (!targets) {
+      if (omittedNames.has(call.key) || omittedNames.has(call.fallbackKey)) {
+        omittedCalls++;
+        continue;
+      }
       unresolvedCalls++;
-      unresolved.push({ from, text: call.text, line: call.line });
+      unresolved.push({ from, text: call.text, textKey: call.textKey, line: call.line });
       continue;
     }
     for (const to of targets) addEdge(from, to, call.line);
+  }
+  if (nodes.length > kept.length) {
+    const omitted = omittedCalls > 0 ? `。省いた関数との間の呼び出し ${omittedCalls} 件は表示しません` : '';
+    warnings.push({ type: 'node-limit', message: `関数が多すぎるため、先頭の ${kept.length} 件だけ表示します（全 ${nodes.length} 件）${omitted}` });
   }
 
   // 呼び出し先を特定できなかった呼び出しは、呼び出し式ごとの外部ノードにまとめる
   const externals = new Map();
   for (const u of unresolved) {
-    const e = externals.get(u.text);
+    const e = externals.get(u.textKey);
     if (e) e.count++;
-    else externals.set(u.text, { text: u.text, line: u.line, count: 1 });
+    else externals.set(u.textKey, { id: 'ext:' + externals.size, text: u.text, line: u.line, count: 1 });
   }
   const chosen = [...externals.values()].sort((a, b) => b.count - a.count).slice(0, MAX_EXTERNAL_NODES);
-  const chosenTexts = new Set(chosen.map((e) => e.text));
+  const chosenIds = new Set(chosen.map((e) => e.id));
   if (externals.size > chosen.length) {
     warnings.push({ type: 'external-limit', message: `外部の呼び出しが多いため、呼び出し回数の多い ${chosen.length} 件だけ表示します（全 ${externals.size} 件）` });
   }
   const externalNodes = [];
   for (const e of externals.values()) {
-    if (chosenTexts.has(e.text)) externalNodes.push({ id: 'ext:' + e.text, name: e.text, kind: 'external', line: e.line });
+    if (chosenIds.has(e.id)) externalNodes.push({ id: e.id, name: e.text, kind: 'external', line: e.line });
   }
   for (const u of unresolved) {
-    if (!chosenTexts.has(u.text)) continue;
-    addEdge(u.from, 'ext:' + u.text, u.line);
+    const e = externals.get(u.textKey);
+    if (chosenIds.has(e.id)) addEdge(u.from, e.id, u.line);
   }
 
   if (droppedEdges.size > 0) {
@@ -340,7 +390,7 @@ export function analyze(source, parse, options = {}) {
   if (usedIds.has(TOP_LEVEL_ID)) kept.unshift({ id: TOP_LEVEL_ID, name: TOP_LEVEL_ID, kind: 'module', line: 1 });
 
   if (unresolvedCalls > 0) {
-    warnings.push({ type: 'unresolved-calls', message: `呼び出し先を特定できなかった呼び出しが ${unresolvedCalls} 件あります（外部ライブラリ・動的呼び出しなど）。点線のノードで表示します` });
+    warnings.push({ type: 'unresolved-calls', message: `呼び出し先を特定できなかった呼び出しが ${unresolvedCalls} 件あります（外部ライブラリ・動的呼び出しなど）` });
   }
 
   return { nodes: [...kept, ...externalNodes.filter((n) => usedIds.has(n.id))], edges, warnings, stats: { unresolvedCalls } };
