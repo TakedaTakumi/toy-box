@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>関数呼び出しグラフ・ビューア</title>
+<style>
+:root {
+  color-scheme: light;
+  --bg: #eef2f6;
+  --surface: #ffffff;
+  --ink: #14233a;
+  --muted: #5b6b82;
+  --line: #cfd8e3;
+  --accent: #14233a;
+  --on-accent: #ffffff;
+  --node: #dff3ef;
+  --node-line: #0b8f7e;
+  --node-method: #fbe7ee;
+  --node-method-line: #cc2f6a;
+  --node-module: #eef0f4;
+  --node-module-line: #5b6b82;
+  --node-ext: #f4f5f7;
+  --node-ext-line: #8593a8;
+  --sel: #c77a0a;
+  --warn: #8a5300;
+  --font: "Hiragino Sans", "Noto Sans JP", "Yu Gothic", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  box-sizing: border-box;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --bg: #0f1722;
+    --surface: #182233;
+    --ink: #e6edf7;
+    --muted: #9aabc2;
+    --line: #2b3a52;
+    --accent: #e6edf7;
+    --on-accent: #0f1722;
+    --node: #12373a;
+    --node-line: #3cc5b2;
+    --node-method: #3d1d2b;
+    --node-method-line: #f06f9c;
+    --node-module: #243044;
+    --node-module-line: #9aabc2;
+    --node-ext: #1d283a;
+    --node-ext-line: #7b8ca5;
+    --sel: #f0a63a;
+    --warn: #f0c070;
+  }
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { background: var(--bg); color: var(--ink); font-family: var(--font); display: flex; flex-direction: column; }
+header { padding: 10px 16px; display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: baseline; border-bottom: 1px solid var(--line); background: var(--surface); }
+header h1 { font-size: 1rem; margin: 0; }
+header p { margin: 0; color: var(--muted); font-size: 0.8125rem; }
+main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(260px, 34%) minmax(0, 1fr); gap: 12px; padding: 12px 16px; }
+@media (max-width: 760px) { main { grid-template-columns: minmax(0, 1fr); grid-template-rows: 220px minmax(380px, 1fr); overflow: auto; } }
+section { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; min-height: 0; display: flex; flex-direction: column; }
+.bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 10px; border-bottom: 1px solid var(--line); font-size: 0.8125rem; color: var(--muted); }
+.bar .spacer { flex: 1; }
+.bar span, button { white-space: nowrap; }
+button { font: inherit; font-size: 0.8125rem; padding: 4px 12px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); cursor: pointer; }
+button.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.editor { flex: 1; min-height: 0; display: flex; }
+#gutter, textarea { margin: 0; padding: 10px 0; font-family: var(--mono); font-size: 0.8125rem; line-height: 1.5; }
+#gutter { flex: none; padding-left: 8px; padding-right: 8px; padding-bottom: 24px; overflow: hidden; text-align: right; color: var(--muted); border-right: 1px solid var(--line); user-select: none; white-space: pre; }
+textarea { flex: 1; min-width: 0; border: 0; resize: none; padding-left: 10px; padding-right: 10px; background: transparent; color: var(--ink); tab-size: 2; white-space: pre; overflow: auto; }
+textarea:focus-visible, button:focus-visible { outline: 2px solid var(--sel); outline-offset: -2px; }
+#graph { flex: 1; min-height: 0; }
+#info { padding: 8px 10px; border-top: 1px solid var(--line); font-size: 0.8125rem; min-height: 3.2em; max-height: 9em; overflow: auto; }
+#info .name { font-family: var(--mono); font-weight: 700; }
+#info button.line { padding: 0 6px; margin: 0 2px; font-family: var(--mono); font-size: 0.75rem; }
+#warnings { margin: 0; padding: 6px 10px 6px 26px; border-top: 1px solid var(--line); font-size: 0.75rem; color: var(--warn); max-height: 6.5em; overflow: auto; }
+#warnings:empty { display: none; }
+.legend { display: inline-flex; gap: 10px; }
+.bar label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; border: 2px solid; }
+</style>
+</head>
+<body>
+<header>
+  <h1>関数呼び出しグラフ・ビューア</h1>
+  <p>JS / TS のコードを貼り付けると、関数を点、呼び出しを矢印にして表示します（読み取り専用）</p>
+</header>
+<main>
+  <section>
+    <div class="bar">
+      <span>ソース</span><span class="spacer"></span>
+      <button type="button" id="sample">サンプル</button>
+      <button type="button" id="run" class="primary">解析</button>
+    </div>
+    <div class="editor"><pre id="gutter" aria-hidden="true">1</pre><textarea id="src" spellcheck="false" wrap="off" aria-label="解析するソースコード"></textarea></div>
+  </section>
+  <section>
+    <div class="bar">
+      <span id="stat">読み込み中…</span><span class="spacer"></span>
+      <span class="legend">
+        <span><i style="border-color:var(--node-line);background:var(--node)"></i>関数</span>
+        <span><i style="border-color:var(--node-method-line);background:var(--node-method)"></i>メソッド</span>
+        <span><i style="border-color:var(--node-ext-line);background:var(--node-ext);border-style:dashed"></i>外部</span>
+      </span>
+      <label><input type="checkbox" id="showExt" checked>外部の呼び出しを表示</label>
+      <button type="button" id="fit">全体表示</button>
+    </div>
+    <div id="graph" role="img" aria-label="関数呼び出しグラフ"></div>
+    <div id="info">ノードをクリックすると、詳細とソース位置を表示します</div>
+    <ul id="warnings"></ul>
+  </section>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/cytoscape@3.30.2/dist/cytoscape.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/dagre@0.8.5/dist/dagre.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/cytoscape-dagre@2.5.0/cytoscape-dagre.js"></script>
+<script type="module">
+import { analyze, PARSER_OPTIONS } from './analyze.js';
+
+const SAMPLE = `class Cart {
+  items: number[] = [];
+  add(price: number) {
+    this.items.push(price);
+    this.log('add');
+  }
+  total() {
+    return sum(this.items) + tax(this.items);
+  }
+  log(msg: string) {
+    format(msg);
+  }
+}
+
+const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
+const tax = (xs: number[]) => sum(xs) * 0.1;
+function format(s: string) { return s.trim(); }
+
+function main() {
+  const c = new Cart();
+  c.add(100);
+  render(c);
+}
+function render(c: Cart) {
+  console.log(format(String(c.total())));
+}
+main();
+`;
+
+const $ = (id) => document.getElementById(id);
+const src = $('src');
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+let cy = null;
+let lastResult = { nodes: [], edges: [] };
+
+function styleSheet() {
+  return [
+    { selector: 'node', style: {
+      label: 'data(name)', 'text-valign': 'center', 'text-halign': 'center', shape: 'round-rectangle',
+      width: (ele) => ele.data('name').length * 7.4 + 24, height: 28, 'font-size': 12, 'font-family': 'ui-monospace, Menlo, Consolas, monospace',
+      color: css('--ink'), 'background-color': css('--node'), 'border-width': 2, 'border-color': css('--node-line'),
+    } },
+    { selector: 'node[kind = "method"]', style: { 'background-color': css('--node-method'), 'border-color': css('--node-method-line') } },
+    { selector: 'node[kind = "external"]', style: { 'background-color': css('--node-ext'), 'border-color': css('--node-ext-line'), 'border-style': 'dashed', 'border-width': 1.5, 'font-style': 'italic', color: css('--muted') } },
+    { selector: 'node[kind = "module"]', style: { 'background-color': css('--node-module'), 'border-color': css('--node-module-line'), 'border-style': 'dashed' } },
+    { selector: 'edge', style: { width: 1.6, 'line-color': css('--muted'), 'target-arrow-color': css('--muted'), 'target-arrow-shape': 'triangle', 'curve-style': 'bezier' } },
+    { selector: 'edge[?external]', style: { 'line-style': 'dashed', 'line-color': css('--node-ext-line'), 'target-arrow-color': css('--node-ext-line') } },
+    { selector: '.sel', style: { 'border-color': css('--sel'), 'border-width': 4 } },
+    { selector: 'edge.hl', style: { 'line-color': css('--sel'), 'target-arrow-color': css('--sel'), width: 3 } },
+    { selector: '.dim', style: { opacity: 0.25 } },
+  ];
+}
+
+// 外部の呼び出しを隠すときは、残った呼び出しを持たない (top-level) も隠す
+function visibleGraph(result) {
+  if ($('showExt').checked) return result;
+  const nodes = result.nodes.filter((n) => n.kind !== 'external');
+  const ids = new Set(nodes.map((n) => n.id));
+  const edges = result.edges.filter((e) => ids.has(e.from) && ids.has(e.to));
+  const used = new Set(edges.flatMap((e) => [e.from, e.to]));
+  return { ...result, nodes: nodes.filter((n) => n.kind !== 'module' || used.has(n.id)), edges };
+}
+
+function render(result) {
+  lastResult = result;
+  const view = visibleGraph(result);
+  if (cy) cy.destroy();
+  const kindOf = new Map(view.nodes.map((n) => [n.id, n.kind]));
+  const elements = [
+    ...view.nodes.map((n) => ({ data: { id: n.id, name: n.name, kind: n.kind, line: n.line } })),
+    ...view.edges.map((e, i) => ({ data: { id: 'e' + i, source: e.from, target: e.to, lines: e.lines, external: kindOf.get(e.to) === 'external' } })),
+  ];
+  cy = cytoscape({
+    container: $('graph'), elements, style: styleSheet(),
+    layout: { name: 'dagre', rankDir: 'LR', nodeSep: 24, rankSep: 70, fit: true, padding: 20 },
+  });
+  cy.on('tap', 'node', (ev) => select(ev.target));
+  cy.on('tap', 'edge', (ev) => selectEdge(ev.target));
+  cy.on('tap', (ev) => { if (ev.target === cy) clearSelection(); });
+
+  const external = view.nodes.filter((n) => n.kind === 'external').length;
+  $('stat').textContent = `関数 ${view.nodes.length - external} 件 / 外部 ${external} 件 / 呼び出し ${view.edges.length} 本`;
+  const ul = $('warnings');
+  ul.replaceChildren(...result.warnings.map((w) => {
+    const li = document.createElement('li');
+    li.textContent = (w.line ? `${w.line}行目: ` : '') + w.message;
+    return li;
+  }));
+  clearSelection();
+}
+
+function clearSelection() {
+  if (cy) cy.elements().removeClass('sel hl dim');
+  $('info').textContent = 'ノードで定義の位置、矢印で呼び出しの位置をソース欄に表示します';
+}
+
+function lineButton(line) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'line';
+  b.textContent = `${line}行`;
+  b.addEventListener('click', () => jumpToLine(line));
+  return b;
+}
+
+function select(node) {
+  cy.elements().removeClass('sel hl dim');
+  const around = node.closedNeighborhood();
+  cy.elements().not(around).addClass('dim');
+  node.addClass('sel');
+  node.connectedEdges().addClass('hl');
+  const d = node.data();
+  const callees = node.outgoers('node').map((n) => n.data('name'));
+  const info = $('info');
+  info.replaceChildren();
+  const head = document.createElement('div');
+  const nm = document.createElement('span');
+  nm.className = 'name';
+  nm.textContent = d.name;
+  head.append(nm, d.kind === 'external' ? ' （外部）最初の呼び出し: ' : ' 定義: ', lineButton(d.line));
+  const callers = document.createElement('div');
+  callers.append('呼び出し元: ');
+  const incoming = node.incomers('edge');
+  if (incoming.length === 0) callers.append('なし');
+  incoming.forEach((e) => {
+    callers.append(e.source().data('name'));
+    for (const line of e.data('lines')) callers.append(lineButton(line));
+    callers.append(' ');
+  });
+  const callTo = document.createElement('div');
+  callTo.textContent = `呼び出し先: ${callees.join(', ') || 'なし'}`;
+  info.append(head, callers);
+  if (d.kind !== 'external') info.append(callTo);
+  jumpToLine(d.line);
+}
+
+// 同じ矢印を続けてクリックすると、次の呼び出し行へ進む
+let edgeJump = { id: null, index: -1 };
+
+function selectEdge(edge) {
+  cy.elements().removeClass('sel hl dim');
+  const ends = edge.connectedNodes();
+  cy.elements().not(ends.union(edge)).addClass('dim');
+  ends.addClass('sel');
+  edge.addClass('hl');
+  const lines = edge.data('lines');
+  const index = edgeJump.id === edge.id() ? (edgeJump.index + 1) % lines.length : 0;
+  edgeJump = { id: edge.id(), index };
+  const info = $('info');
+  info.replaceChildren();
+  const head = document.createElement('div');
+  const nm = document.createElement('span');
+  nm.className = 'name';
+  nm.textContent = `${edge.source().data('name')} → ${edge.target().data('name')}`;
+  head.append(nm, ` の呼び出し（${lines.length} 箇所）: `);
+  for (const line of lines) head.append(lineButton(line));
+  info.append(head);
+  jumpToLine(lines[index]);
+}
+
+const gutter = $('gutter');
+function updateGutter() {
+  const n = src.value.split('\n').length;
+  gutter.textContent = Array.from({ length: n }, (_, i) => i + 1).join('\n');
+}
+src.addEventListener('input', updateGutter);
+src.addEventListener('scroll', () => { gutter.scrollTop = src.scrollTop; });
+
+function jumpToLine(line) {
+  const lines = src.value.split('\n');
+  const start = lines.slice(0, line - 1).reduce((n, l) => n + l.length + 1, 0);
+  src.focus({ preventScroll: true });
+  src.setSelectionRange(start, start + (lines[line - 1] || '').length);
+  const lh = parseFloat(getComputedStyle(src).lineHeight) || 20;
+  src.scrollTop = Math.max(0, (line - 3) * lh);
+  gutter.scrollTop = src.scrollTop;
+}
+
+// パーサは CDN から動的に読み込む。取得に失敗してもページが止まらず、理由を表示できるようにする
+let parse = null;
+
+function showFailure(message) {
+  $('stat').textContent = message;
+  const li = document.createElement('li');
+  li.textContent = message;
+  $('warnings').replaceChildren(li);
+}
+
+function run() {
+  updateGutter();
+  if (!parse) return;
+  try {
+    render(analyze(src.value, (s) => parse(s, PARSER_OPTIONS)));
+  } catch (e) {
+    showFailure(`解析に失敗しました: ${(e && e.message) || e}`);
+  }
+}
+
+$('run').addEventListener('click', run);
+$('showExt').addEventListener('change', () => render(lastResult));
+$('fit').addEventListener('click', () => cy && cy.fit(undefined, 20));
+$('sample').addEventListener('click', () => { src.value = SAMPLE; run(); });
+window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => cy && cy.style(styleSheet()));
+
+try {
+  ({ parse } = await import('https://cdn.jsdelivr.net/npm/@babel/parser@8.1.3/+esm'));
+} catch {
+  parse = null;
+}
+
+if (typeof cytoscape === 'undefined' || typeof cytoscapeDagre === 'undefined') {
+  $('stat').textContent = '描画ライブラリを読み込めませんでした（ネットワークを確認してください）';
+} else if (!parse) {
+  $('run').disabled = true;
+  $('sample').disabled = true;
+  $('stat').textContent = 'パーサを読み込めませんでした（ネットワークを確認してください）';
+} else {
+  cytoscape.use(cytoscapeDagre);
+  src.value = SAMPLE;
+  run();
+}
+</script>
+</body>
+</html>
