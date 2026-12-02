@@ -67,6 +67,7 @@ textarea:focus-visible, button:focus-visible { outline: 2px solid var(--sel); ou
 #graph { flex: 1; min-height: 0; }
 #info { padding: 8px 10px; border-top: 1px solid var(--line); font-size: 0.8125rem; min-height: 3.2em; max-height: 9em; overflow: auto; }
 #info .name { font-family: var(--mono); font-weight: 700; }
+#info button.line { padding: 0 6px; margin: 0 2px; font-family: var(--mono); font-size: 0.75rem; }
 #warnings { margin: 0; padding: 6px 10px 6px 26px; border-top: 1px solid var(--line); font-size: 0.75rem; color: var(--warn); max-height: 6.5em; overflow: auto; }
 #warnings:empty { display: none; }
 .legend { display: inline-flex; gap: 10px; }
@@ -173,6 +174,7 @@ function render(result) {
     layout: { name: 'dagre', rankDir: 'LR', nodeSep: 24, rankSep: 70, fit: true, padding: 20 },
   });
   cy.on('tap', 'node', (ev) => select(ev.target));
+  cy.on('tap', 'edge', (ev) => selectEdge(ev.target));
   cy.on('tap', (ev) => { if (ev.target === cy) clearSelection(); });
 
   $('stat').textContent = `関数 ${result.nodes.length} 件 / 呼び出し ${result.edges.length} 本`;
@@ -187,7 +189,16 @@ function render(result) {
 
 function clearSelection() {
   if (cy) cy.elements().removeClass('sel hl dim');
-  $('info').textContent = 'ノードをクリックすると、詳細とソース位置を表示します';
+  $('info').textContent = 'ノードで定義の位置、矢印で呼び出しの位置をソース欄に表示します';
+}
+
+function lineButton(line) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'line';
+  b.textContent = `${line}行`;
+  b.addEventListener('click', () => jumpToLine(line));
+  return b;
 }
 
 function select(node) {
@@ -197,7 +208,6 @@ function select(node) {
   node.addClass('sel');
   node.connectedEdges().addClass('hl');
   const d = node.data();
-  const callers = node.incomers('node').map((n) => n.data('name'));
   const callees = node.outgoers('node').map((n) => n.data('name'));
   const info = $('info');
   info.replaceChildren();
@@ -205,10 +215,19 @@ function select(node) {
   const nm = document.createElement('span');
   nm.className = 'name';
   nm.textContent = d.name;
-  head.append(nm, ` （${d.line}行目）`);
-  const rel = document.createElement('div');
-  rel.textContent = `呼び出し元: ${callers.join(', ') || 'なし'} ／ 呼び出し先: ${callees.join(', ') || 'なし'}`;
-  info.append(head, rel);
+  head.append(nm, ' 定義: ', lineButton(d.line));
+  const callers = document.createElement('div');
+  callers.append('呼び出し元: ');
+  const incoming = node.incomers('edge');
+  if (incoming.length === 0) callers.append('なし');
+  incoming.forEach((e) => {
+    callers.append(e.source().data('name'));
+    for (const line of e.data('lines')) callers.append(lineButton(line));
+    callers.append(' ');
+  });
+  const callTo = document.createElement('div');
+  callTo.textContent = `呼び出し先: ${callees.join(', ') || 'なし'}`;
+  info.append(head, callers, callTo);
   if (d.unresolvedCount > 0) {
     const un = document.createElement('div');
     const rest = d.unresolvedCount - d.unresolved.length;
@@ -217,6 +236,30 @@ function select(node) {
     info.append(un);
   }
   jumpToLine(d.line);
+}
+
+// 同じ矢印を続けてクリックすると、次の呼び出し行へ進む
+let edgeJump = { id: null, index: -1 };
+
+function selectEdge(edge) {
+  cy.elements().removeClass('sel hl dim');
+  const ends = edge.connectedNodes();
+  cy.elements().not(ends.union(edge)).addClass('dim');
+  ends.addClass('sel');
+  edge.addClass('hl');
+  const lines = edge.data('lines');
+  const index = edgeJump.id === edge.id() ? (edgeJump.index + 1) % lines.length : 0;
+  edgeJump = { id: edge.id(), index };
+  const info = $('info');
+  info.replaceChildren();
+  const head = document.createElement('div');
+  const nm = document.createElement('span');
+  nm.className = 'name';
+  nm.textContent = `${edge.source().data('name')} → ${edge.target().data('name')}`;
+  head.append(nm, ` の呼び出し（${lines.length} 箇所）: `);
+  for (const line of lines) head.append(lineButton(line));
+  info.append(head);
+  jumpToLine(lines[index]);
 }
 
 function jumpToLine(line) {
