@@ -26,9 +26,10 @@ export function createNodeView(container, handlers = {}) {
   svg.append(el('defs'), el('rect', { class: 'nv-bg', width: '100%', height: '100%', fill: 'url(#nv-grid)' }));
   svg.firstChild.append(pattern);
   const viewport = el('g', { class: 'nv-viewport' });
+  const dataWiresG = el('g');
   const wiresG = el('g');
   const nodesG = el('g');
-  viewport.append(wiresG, nodesG);
+  viewport.append(dataWiresG, wiresG, nodesG);
   svg.append(viewport);
   container.replaceChildren(svg);
 
@@ -157,7 +158,7 @@ export function createNodeView(container, handlers = {}) {
 
   // --- 描画 ---
   const arrow = (p, cls) => el('polygon', { class: `nv-pin exec ${cls || ''}`, points: `${p.x - 6},${p.y - 6} ${p.x + 5},${p.y} ${p.x - 6},${p.y + 6}` });
-  const dot = (p) => el('circle', { class: 'nv-pin data', cx: p.x, cy: p.y, r: 4 });
+  const dot = (p, side) => el('circle', { class: `nv-pin data ${side || ''}`, cx: p.x, cy: p.y, r: 4 });
 
   function drawNode(n) {
     const g = el('g', {
@@ -176,10 +177,19 @@ export function createNodeView(container, handlers = {}) {
       g.append(arrow(p));
       if (p.label) g.append(el('text', { class: 'nv-pin-label', x: p.x - 12, y: p.y, 'text-anchor': 'end', 'dominant-baseline': 'central' }, p.label));
     }
+    // データの入力（左）と出力（右）。出力は、定義する変数
+    for (const p of n.dataIn) {
+      g.append(dot(p, 'in'));
+      g.append(el('text', { class: 'nv-pin-label in', x: p.x + 12, y: p.y, 'dominant-baseline': 'central' }, p.label));
+    }
+    for (const p of n.dataOut) {
+      g.append(dot(p, 'out'));
+      g.append(el('text', { class: 'nv-pin-label out', x: p.x - 12, y: p.y, 'text-anchor': 'end', 'dominant-baseline': 'central' }, p.label));
+    }
     for (const l of n.bodyLines) g.append(el('text', { class: 'nv-code', x: l.x, y: l.y }, l.text));
     for (const r of n.rows) {
       g.append(el('text', { class: `nv-row nv-${r.type}`, x: r.x, y: r.y, 'dominant-baseline': 'central' }, r.text));
-      if (r.pin) g.append(dot(r.pin));
+      if (r.pin) g.append(dot(r.pin, r.pin.side));
     }
     g.addEventListener('click', () => clickNode(n.id));
     g.addEventListener('keydown', (ev) => {
@@ -197,13 +207,16 @@ export function createNodeView(container, handlers = {}) {
 
   function render(next) {
     model = next;
+    dataWiresG.replaceChildren();
     wiresG.replaceChildren();
     nodesG.replaceChildren();
     nodeEls.clear();
     wireEls = [];
     for (const w of next.wires) {
+      const isData = w.kind === 'data' || w.kind === 'return';
       const path = el('path', { class: `nv-wire wire-${w.kind}`, d: w.d });
-      wiresG.append(path);
+      if (isData && w.name) path.append(el('title', {}, w.name));
+      (isData ? dataWiresG : wiresG).append(path);
       wireEls.push({ el: path, from: w.from, to: w.to });
     }
     for (const n of next.nodes) {
@@ -216,6 +229,11 @@ export function createNodeView(container, handlers = {}) {
     fit();
   }
 
+  // 変数の値の流れの配線を、表示・非表示にする（ピンは残す）
+  function setDataVisible(visible) {
+    svg.classList.toggle('nv-hide-data', !visible);
+  }
+
   function destroy() {
     window.removeEventListener('pointermove', onMove);
     window.removeEventListener('pointerup', onUp);
@@ -223,5 +241,5 @@ export function createNodeView(container, handlers = {}) {
     svg.remove();
   }
 
-  return { render, select, fit, destroy, svg, getSelected: () => selected };
+  return { render, select, fit, setDataVisible, destroy, svg, getSelected: () => selected };
 }

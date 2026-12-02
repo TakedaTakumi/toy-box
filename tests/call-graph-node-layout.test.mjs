@@ -32,9 +32,9 @@ function checkModel(model) {
     assert.ok(n.width >= MIN_W && n.width <= MAX_W, `幅 ${n.width}`);
     assert.ok(n.height > HEADER_H);
     if (n.inPin) add(n.inPin);
-    for (const p of n.outPins) add(p);
+    for (const p of [...n.outPins, ...n.dataIn, ...n.dataOut]) add(p);
     for (const r of n.rows) if (r.pin) add(r.pin);
-    for (const p of [n.inPin, ...n.outPins, ...n.rows.map((r) => r.pin)].filter(Boolean)) {
+    for (const p of [n.inPin, ...n.outPins, ...n.dataIn, ...n.dataOut, ...n.rows.map((r) => r.pin)].filter(Boolean)) {
       assert.ok(p.y >= n.y && p.y <= n.y + n.height, 'ピンがノードの外');
       assert.ok(p.x === n.x || p.x === n.x + n.width, 'ピンがノードの左右の縁にない');
     }
@@ -152,7 +152,7 @@ test('入れ子の関数は、行として載せる', () => {
 test('矢印は、配線 1 本ずつになり、配線の端点は、ピンの座標と一致する', () => {
   const flow = flowOf('function f(xs) { for (const x of xs) { if (x) continue; a(x); } b(); }');
   const m = layoutNodes(flow, dagreLayout);
-  assert.equal(m.wires.length, flow.edges.length);
+  assert.equal(m.wires.length, flow.edges.length + flow.dataWires.length);
   checkModel(m);
   // 後ろ向きの配線（ループの戻り）を含む
   assert.ok(m.wires.some((w) => w.kind === 'loop'));
@@ -164,7 +164,7 @@ test('ランダムに入れ子にした構文でも、ピン・配線・境界�
     for (const layoutFn of [dagreLayout, undefined]) {
       const m = layoutNodes(flow, layoutFn);
       assert.equal(m.nodes.length, flow.nodes.length, src);
-      assert.equal(m.wires.length, flow.edges.length, src);
+      assert.equal(m.wires.length, flow.edges.length + flow.dataWires.length, src);
       assert.deepEqual(m.warnings, []);
       checkModel(m);
       checkNoOverlap(m);
@@ -258,4 +258,65 @@ test('gridLayout は、すべてのノードに有限の座標を割り当てる
   const pos = gridLayout(items);
   assert.equal(pos.size, 30);
   for (const p of pos.values()) assert.ok(Number.isFinite(p.x) && Number.isFinite(p.y));
+});
+
+test('変数は、左右のデータピンになる。引数と定義は右の出力、条件・反復対象・戻り値は左の入力', () => {
+  const m = modelOf('function f(xs: number[], n: number): number { let s = 0; for (const v of xs) { if (v > n) { s += v; } } return s; }');
+  const labels = (n, side) => n[side].map((p) => p.label);
+  assert.deepEqual(labels(m.nodes[0], 'dataOut'), ['xs: number[]', 'n: number']);
+  assert.deepEqual(labels(byLabel(m, 'let s'), 'dataOut'), ['s: number']);
+  assert.deepEqual(labels(m.nodes.find((n) => n.header === 'for'), 'dataIn'), ['反復対象: xs']);
+  assert.deepEqual(labels(m.nodes.find((n) => n.header === 'for'), 'dataOut'), ['v']);
+  assert.deepEqual(labels(m.nodes.find((n) => n.header === 'if'), 'dataIn'), ['条件: v > n']);
+  assert.deepEqual(labels(m.nodes[m.nodes.length - 1], 'dataIn'), ['戻り値: number']);
+  for (const n of m.nodes) {
+    for (const p of n.dataIn) assert.equal(p.x, n.x);
+    for (const p of n.dataOut) assert.equal(p.x, n.x + n.width);
+  }
+  checkModel(m);
+  checkNoOverlap(m);
+});
+
+test('変数の配線は、定義の出力ピンから、読む入力ピンにつながり、戻り値の配線も含む', () => {
+  const flow = flowOf('function f(x) { return x; }');
+  const m = layoutNodes(flow, dagreLayout);
+  const data = m.wires.filter((w) => w.kind === 'data' || w.kind === 'return');
+  assert.deepEqual(data.map((w) => [w.kind, w.name]).sort(), [['data', 'x'], ['return', '戻り値']]);
+  const byId = new Map(m.nodes.flatMap((n) => [...n.dataIn, ...n.dataOut]).map((p) => [p.id, p]));
+  for (const w of data) assert.ok(byId.has(w.fromPin) && byId.has(w.toPin));
+  checkModel(m);
+});
+
+test('変数の配線が、表示されていないピンや、壊れた形のときは、読み飛ばして警告する', () => {
+  const flow = flowOf('function f(x) { return x; }');
+  const broken = {
+    ...flow,
+    dataWires: [
+      ...flow.dataWires,
+      { from: { node: 'f0', pin: 'zzz' }, to: { node: 'f1', pin: 'i0' }, name: 'x', kind: 'data' },
+      { from: { node: 'none', pin: 'o0' }, to: { node: 'f1', pin: 'i0' }, name: 'x', kind: 'data' },
+      null,
+      7,
+      { from: null, to: {} },
+    ],
+  };
+  const m = layoutNodes(broken, dagreLayout);
+  assert.equal(m.wires.length, flow.edges.length + flow.dataWires.length);
+  assert.ok(m.warnings.some((w) => w.type === 'layout-data'));
+  checkModel(m);
+  for (const bad of [null, 'x', 5, {}]) assert.equal(layoutNodes({ ...flow, dataWires: bad }, dagreLayout).wires.length, flow.edges.length);
+});
+
+test('変数のピンが多いノードでも、行と幅が、ピンとラベルを収められる', () => {
+  const params = Array.from({ length: 12 }, (_, i) => `argument${i}: SomeVeryLongTypeName${i}`).join(', ');
+  const m = modelOf(`function f(${params}) { g(); }`);
+  const start = m.nodes[0];
+  assert.equal(start.dataOut.length, 12);
+  assert.ok(start.height > HEADER_H + 12 * 20 - 1);
+  assert.ok(start.width <= MAX_W);
+  checkModel(m);
+});
+
+test('後ろ向きの変数の配線は、実行の配線より、小さく回り込む', () => {
+  assert.ok(wireCurve(100, 0, 0, 50, true).points[1][1] < wireCurve(100, 0, 0, 50).points[1][1]);
 });
