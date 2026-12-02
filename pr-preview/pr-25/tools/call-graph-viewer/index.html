@@ -65,7 +65,7 @@ button.primary { background: var(--accent); color: var(--on-accent); border-colo
 textarea { flex: 1; width: 100%; border: 0; resize: none; padding: 10px; background: transparent; color: var(--ink); font-family: var(--mono); font-size: 0.8125rem; line-height: 1.5; tab-size: 2; }
 textarea:focus-visible, button:focus-visible { outline: 2px solid var(--sel); outline-offset: -2px; }
 #graph { flex: 1; min-height: 0; }
-#info { padding: 8px 10px; border-top: 1px solid var(--line); font-size: 0.8125rem; min-height: 3.2em; }
+#info { padding: 8px 10px; border-top: 1px solid var(--line); font-size: 0.8125rem; min-height: 3.2em; max-height: 9em; overflow: auto; }
 #info .name { font-family: var(--mono); font-weight: 700; }
 #warnings { margin: 0; padding: 6px 10px 6px 26px; border-top: 1px solid var(--line); font-size: 0.75rem; color: var(--warn); max-height: 6.5em; overflow: auto; }
 #warnings:empty { display: none; }
@@ -165,7 +165,7 @@ function render(result) {
   lastResult = result;
   if (cy) cy.destroy();
   const elements = [
-    ...result.nodes.map((n) => ({ data: { id: n.id, name: n.name, kind: n.kind, line: n.line } })),
+    ...result.nodes.map((n) => ({ data: { id: n.id, name: n.name, kind: n.kind, line: n.line, unresolved: n.unresolved, unresolvedCount: n.unresolvedCount } })),
     ...result.edges.map((e, i) => ({ data: { id: 'e' + i, source: e.from, target: e.to, lines: e.lines } })),
   ];
   cy = cytoscape({
@@ -209,6 +209,13 @@ function select(node) {
   const rel = document.createElement('div');
   rel.textContent = `呼び出し元: ${callers.join(', ') || 'なし'} ／ 呼び出し先: ${callees.join(', ') || 'なし'}`;
   info.append(head, rel);
+  if (d.unresolvedCount > 0) {
+    const un = document.createElement('div');
+    const rest = d.unresolvedCount - d.unresolved.length;
+    un.textContent = `解決できなかった呼び出し: ${d.unresolved.join(', ')}${rest > 0 ? ` ほか ${rest} 件` : ''}`;
+    un.style.color = 'var(--warn)';
+    info.append(un);
+  }
   jumpToLine(d.line);
 }
 

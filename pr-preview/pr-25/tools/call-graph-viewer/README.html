@@ -42,17 +42,20 @@
 <h2>解析の範囲</h2>
 <ul>
 <li>ノードにするもの：関数宣言、変数に代入したアロー関数・関数式、クラスのメソッドとプロパティの関数</li>
-<li>呼び出しの解決：型情報を使わない<strong>名前ベース</strong><ul>
+<li>呼び出しの解決：型チェッカーを使わない<strong>名前と簡易な型の追跡</strong><ul>
 <li><code>foo()</code> は関数 <code>foo</code> に、<code>this.bar()</code> は同じクラスの <code>bar</code> に、<code>Cls.baz()</code> は <code>Cls.baz</code> に接続する</li>
+<li><code>x.m()</code> は、<code>x</code> の型が分かれば <code>Type.m</code> に接続する。型は <code>const x = new Type()</code>、型注釈（<code>const x: Type</code>、引数 <code>(x: Type)</code>、<code>Type&lt;T&gt;</code> は <code>Type</code> として扱う）から拾う</li>
 <li>トップレベルでの呼び出しは <code>(top-level)</code> ノードから出る</li>
 </ul>
 </li>
 <li>同名の関数が複数ある場合は、全てに接続して警告する</li>
+<li>変数の型は関数ごとのスコープで追跡し、ブロックスコープは区別しない</li>
 </ul>
 <h2>既知の限界</h2>
 <ul>
-<li><code>obj.method()</code> のように、変数の型が分からないとたどれない呼び出しは接続しない（件数だけ警告に出す）</li>
-<li><code>new Cls()</code> は <code>Cls.constructor</code> が定義されているときだけ接続する</li>
+<li>型を追えない呼び出しは接続しない。戻り値の型、配列の要素、<code>this.x</code> のプロパティ、ユニオン型・修飾名の型注釈などが該当する</li>
+<li>接続しなかった呼び出しは、ノードをクリックしたときに「解決できなかった呼び出し」として一覧し、全体の件数は警告に出す</li>
+<li><code>new Cls()</code> は <code>Cls.constructor</code> が定義されているときだけ接続する（コンストラクタのないクラスは、未解決に数えない）</li>
 <li>コールバック、動的呼び出し、<code>eval</code>、動的 <code>import</code> は扱わない</li>
 <li>オブジェクトリテラルのメソッドや無名関数は、ノードにせず、囲んでいる関数の呼び出しとして扱う</li>
 <li>ソースは 50 万文字まで、関数は 500 件まで。超えると警告する</li>
