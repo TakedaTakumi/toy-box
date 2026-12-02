@@ -67,7 +67,10 @@ test('呼び出し先が特定できないものは、外部ノードにして�
 
 test('同名の関数があれば全てに接続し、警告する', () => {
   const r = run('function f() {}\nfunction g() { function f() {} f(); }\n');
-  assert.equal(r.edges.length, 2);
+  const fIds = r.nodes.filter((n) => n.name === 'f').map((n) => n.id).sort();
+  assert.equal(fIds.length, 2);
+  assert.deepEqual(r.edges.map((e) => e.to).sort(), fIds);
+  assert.ok(r.edges.every((e) => r.nodes.find((n) => n.id === e.from).name === 'g'));
   assert.ok(r.warnings.some((w) => w.type === 'ambiguous-name'));
 });
 
@@ -151,11 +154,21 @@ test('全エッジの端点は、必ずノードに存在する', () => {
   }), { numRuns: 100 });
 });
 
-test('同じ入力なら、結果は常に同じ', () => {
-  fc.assert(fc.property(callGraph, (g) => {
-    const src = toSource(g);
-    assert.deepEqual(run(src), run(src));
-  }), { numRuns: 50 });
+test('関数の宣言順を並べ替えても、ノードと呼び出し関係は変わらない', () => {
+  const shuffled = callGraph.chain((g) => fc.record({
+    g: fc.constant(g),
+    order: fc.shuffledSubarray(Array.from({ length: g.n }, (_, i) => i), { minLength: g.n, maxLength: g.n }),
+  }));
+  fc.assert(fc.property(shuffled, ({ g, order }) => {
+    const fns = Array.from({ length: g.n }, (_, i) => {
+      const body = g.calls.filter(([a]) => a === i).map(([, b]) => `fn${b}();`).join(' ');
+      return `function fn${i}() { ${body} }`;
+    });
+    const a = run(fns.join('\n'));
+    const b = run(order.map((i) => fns[i]).join('\n'));
+    assert.deepEqual(names(a).sort(), names(b).sort());
+    assert.deepEqual(edgePairs(a), edgePairs(b));
+  }), { numRuns: 100 });
 });
 
 test('任意の文字列を渡しても、例外を投げず形の整った結果を返す', () => {
@@ -380,4 +393,105 @@ test('名前のないクラス式どうしで、this のメソッド呼び出し
   const anon = r.nodes.filter((n) => /^\(anonymous@/.test(n.name));
   assert.equal(anon.length, 3);
   assert.equal(edgePairs(r).filter((e) => e.includes('anonymous') && e.includes('.a->')).length, 1);
+});
+
+test('function 式・オブジェクトメソッド・入れ子の関数宣言の this は、外側のクラスに接続しない', () => {
+  const cases = [
+    'class A { m() { const o = { n() { this.k(); } }; } k() {} }',
+    'class A { m() { [1].forEach(function () { this.k(); }); } k() {} }',
+    'class A { m() { function h() { this.k(); } } k() {} }',
+  ];
+  for (const src of cases) {
+    const r = run(src);
+    assert.deepEqual(edgePairs(r), [], src);
+  }
+});
+
+test('アロー関数とクラスプロパティの this は、クラスのメソッドに接続する', () => {
+  assert.deepEqual(edgePairs(run('class A { m() { [1].forEach(() => this.k()); } k() {} }')), ['A.m->A.k']);
+  assert.deepEqual(edgePairs(run('class A { f = () => this.g(); g() {} }')), ['A.f->A.g']);
+  assert.deepEqual(edgePairs(run('class A { f = function () { this.g(); }; g() {} }')), ['A.f->A.g']);
+});
+
+test('ES5 式のコンストラクタ関数の new を、その関数に接続する', () => {
+  const r = run('function Foo() {}\nfunction g() { new Foo(); }');
+  assert.deepEqual(edgePairs(r), ['g->Foo']);
+  assert.deepEqual(externalPairs(r), []);
+});
+
+test('class と同名の関数があるときは、コンストラクタを優先する', () => {
+  const r = run('class Foo { constructor() {} }\nfunction g() { new Foo(); }');
+  assert.deepEqual(edgePairs(r), ['g->Foo.constructor']);
+});
+
+test('分割代入・レスト引数・配列の分割・catch の変数も、外側の型を隠す', () => {
+  const inner = [
+    'const g = ({ c }) => c.add();',
+    'const g = (...c) => c.add();',
+    'const g = ([c]) => c.add();',
+    'const g = ({ x: { c } }) => c.add();',
+    'const g = ({ ...c }) => c.add();',
+    'const g = () => { const { c } = make(); c.add(); };',
+    'const g = () => { try { make(); } catch (c) { c.add(); } };',
+  ];
+  for (const body of inner) {
+    const r = run(CART + `function f(c: Cart) { ${body} }`);
+    assert.ok(!edgePairs(r).some((e) => e.endsWith('->Cart.add')), body);
+    assert.ok(externalPairs(r).includes('g->c.add') || externalPairs(r).includes('f->c.add'), body);
+  }
+});
+
+test('catch を抜けたあとは、外側の型が有効に戻る', () => {
+  const r = run(CART + 'function f(c: Cart) { try { make(); } catch (c) { c.total(); } c.add(1); }');
+  assert.deepEqual(edgePairs(r), ['f->Cart.add']);
+});
+
+test('上限で省いた関数への呼び出しは、外部ノードにせず、省略として警告する', () => {
+  const r = run('function a() { b(); }\nfunction b() {}', { maxNodes: 1 });
+  assert.deepEqual(names(r), ['a']);
+  assert.equal(r.stats.unresolvedCalls, 0);
+  assert.ok(!r.warnings.some((w) => w.type === 'unresolved-calls'));
+  assert.ok(r.warnings.some((w) => w.type === 'node-limit' && w.message.includes('1 件は表示しません')));
+});
+
+test('上限で省いた関数から出る呼び出しも、未解決に数えない', () => {
+  const r = run('function a() {}\nfunction b() { x(); y(); }', { maxNodes: 1 });
+  assert.equal(r.stats.unresolvedCalls, 0);
+  assert.equal(r.nodes.filter((n) => n.kind === 'external').length, 0);
+});
+
+test('警告の文言は、実際に点線のノードが出る件数と食い違わない', () => {
+  const r = run('function a() { x(); }');
+  const w = r.warnings.find((x) => x.type === 'unresolved-calls');
+  assert.ok(w && !w.message.includes('点線'));
+});
+
+test('先頭が同じ長い呼び出し式は、別々の外部ノードにする', () => {
+  const prefix = 'x'.repeat(MAX_CALLEE_TEXT + 10);
+  const r = run(`function f() { ${prefix}a(); ${prefix}b(); ${prefix}a(); }`);
+  const ext = r.nodes.filter((n) => n.kind === 'external');
+  assert.equal(ext.length, 2);
+  assert.equal(new Set(ext.map((n) => n.id)).size, 2);
+  assert.ok(ext.every((n) => n.name.length <= MAX_CALLEE_TEXT + 1));
+  const lines = r.edges.map((e) => e.lines.length).sort();
+  assert.deepEqual(lines, [1, 2]);
+});
+
+test('U+2028 / U+2029 / 単独の \\r を含むソースでも、行番号は画面の行（\\n 区切り）に揃う', () => {
+  const cases = ['// a\u2028b\nfunction f() {}', '// a\u2029b\nfunction f() {}', 'const s = "a\u2028b";\nfunction f() {}'];
+  for (const src of cases) {
+    const r = run(src);
+    assert.equal(r.nodes.find((n) => n.name === 'f').line, 2, JSON.stringify(src));
+  }
+  const cr = run('// a\rfunction f() {}\nfunction g() { f(); }');
+  assert.equal(cr.nodes.find((n) => n.name === 'f').line, 2);
+  assert.equal(cr.nodes.find((n) => n.name === 'g').line, 3);
+});
+
+test('解析に渡すソースは、改行の置き換えで長さが変わらない', () => {
+  let received = null;
+  const src = 'a\u2028b\rc\r\nd\u2029';
+  analyze(src, (t) => { received = t; return { program: { type: 'Program', body: [] } }; });
+  assert.equal(received.length, src.length);
+  assert.equal(received, 'a b\nc\r\nd ');
 });
