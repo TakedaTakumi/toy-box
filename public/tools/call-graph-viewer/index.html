@@ -71,7 +71,19 @@ header { padding: 10px 16px; display: flex; flex-wrap: wrap; gap: 8px 16px; alig
 header h1 { font-size: 1rem; margin: 0; }
 header p { margin: 0; color: var(--muted); font-size: 0.8125rem; }
 main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(260px, 34%) minmax(0, 1fr); gap: 12px; padding: 12px 16px; }
-@media (max-width: 760px) { main { grid-template-columns: minmax(0, 1fr); grid-template-rows: 220px minmax(380px, 1fr); overflow: auto; } }
+.tabs { display: none; }
+@media (max-width: 760px) {
+  main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); padding: 8px; }
+  .tabs { display: flex; gap: 6px; padding: 6px 8px 0; background: var(--surface); border-bottom: 1px solid var(--line); }
+  .tabs button { border-bottom-left-radius: 0; border-bottom-right-radius: 0; border-bottom-color: transparent; padding: 6px 16px; }
+  .tabs button[aria-selected="true"] { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+  header { padding: 6px 12px; }
+  header p { display: none; }
+  .bar { padding: 6px 8px; }
+  #info { max-height: 5em; }
+  #warnings { max-height: 3.5em; }
+  body[data-pane="graph"] #paneSource, body[data-pane="source"] #paneGraph { display: none; }
+}
 section { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; min-height: 0; display: flex; flex-direction: column; }
 .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 10px; border-bottom: 1px solid var(--line); font-size: 0.8125rem; color: var(--muted); }
 .bar .spacer { flex: 1; }
@@ -158,8 +170,12 @@ body[data-view="flow"] .calls-only, body:not([data-view="flow"]) .flow-only { di
   <h1>関数呼び出しグラフ・ビューア</h1>
   <p>JS / TS のコードを貼り付けると、関数を点、呼び出しを矢印にして表示します（読み取り専用）</p>
 </header>
+<div class="tabs" role="tablist" aria-label="表示の切り替え">
+  <button type="button" role="tab" id="tabGraph" aria-selected="true" aria-controls="paneGraph">図</button>
+  <button type="button" role="tab" id="tabSource" aria-selected="false" aria-controls="paneSource">ソース</button>
+</div>
 <main>
-  <section>
+  <section id="paneSource">
     <div class="bar">
       <span>ソース</span><span class="spacer"></span>
       <button type="button" id="sample">サンプル</button>
@@ -167,7 +183,7 @@ body[data-view="flow"] .calls-only, body:not([data-view="flow"]) .flow-only { di
     </div>
     <div class="editor"><pre id="gutter" aria-hidden="true">1</pre><textarea id="src" spellcheck="false" wrap="off" aria-label="解析するソースコード"></textarea><div id="lineMark" aria-hidden="true"></div></div>
   </section>
-  <section>
+  <section id="paneGraph">
     <div class="bar">
       <span id="stat">読み込み中…</span><span class="spacer"></span>
       <span class="legend flow-only">
@@ -349,7 +365,10 @@ function lineButton(line) {
   b.type = 'button';
   b.className = 'line';
   b.textContent = `${line}行`;
-  b.addEventListener('click', () => jumpToLine(line));
+  b.addEventListener('click', () => {
+    showPane('source');
+    jumpToLine(line);
+  });
   return b;
 }
 
@@ -612,16 +631,37 @@ src.addEventListener('scroll', () => {
 
 const canFocus = window.matchMedia('(hover: hover) and (pointer: fine)');
 
+function scrollToMarked() {
+  if (markedLine === null) return;
+  src.scrollTop = Math.max(0, (markedLine - 3) * lineHeightPx());
+  gutter.scrollTop = src.scrollTop;
+  placeMark();
+}
+
 function jumpToLine(line) {
   const range = lineRange(src.value, line);
   if (!range) return;
   if (canFocus.matches) src.focus({ preventScroll: true });
   src.setSelectionRange(range.start, range.end);
-  src.scrollTop = Math.max(0, (line - 3) * lineHeightPx());
-  gutter.scrollTop = src.scrollTop;
   markedLine = line;
-  placeMark();
+  scrollToMarked();
 }
+
+const tabGraph = $('tabGraph');
+const tabSource = $('tabSource');
+document.body.dataset.pane = 'graph';
+
+// 狭い画面では図とソースを切り替える。非表示の間はスクロール位置が効かないので、表示時に合わせ直す
+function showPane(name) {
+  document.body.dataset.pane = name;
+  tabGraph.setAttribute('aria-selected', String(name === 'graph'));
+  tabSource.setAttribute('aria-selected', String(name === 'source'));
+  if (name === 'source') scrollToMarked();
+  else if (document.body.dataset.view === 'flow' && nodeView) nodeView.fit();
+  else if (cy) cy.resize();
+}
+tabGraph.addEventListener('click', () => showPane('graph'));
+tabSource.addEventListener('click', () => showPane('source'));
 
 // パーサは CDN から動的に読み込む。取得に失敗してもページが止まらず、理由を表示できるようにする
 let parse = null;
@@ -649,7 +689,10 @@ function run() {
   }
 }
 
-$('run').addEventListener('click', run);
+$('run').addEventListener('click', () => {
+  run();
+  showPane('graph');
+});
 document.addEventListener('keydown', (ev) => {
   if (ev.key === 'Escape' && trail.length > 0) goTo(trail.length - 1);
 });
