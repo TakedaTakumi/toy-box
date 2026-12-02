@@ -9,6 +9,9 @@ const MAX_FIT_ZOOM = 1.2;
 const DOUBLE_CLICK_MS = 400;
 const DRAG_THRESHOLD = 4;
 
+// 全角の文字は、半角の約 1.7 倍の幅として、ラベルの欄の幅を見積もる
+const textWidth = (t) => [...t].reduce((w, c) => w + (c.charCodeAt(0) > 255 ? 11.5 : 6.6), 0);
+
 function el(name, attrs = {}, text) {
   const e = document.createElementNS(NS, name);
   for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, String(v));
@@ -16,9 +19,9 @@ function el(name, attrs = {}, text) {
   return e;
 }
 
-// handlers: { onSelect(id), onEnter(id), onBackground() }
+// handlers: { onSelect(id), onEnter(id), onBackground(), onPickVariable(nodeId) }（プルダウンの候補を選んだとき。ソースは書き換えない）
 export function createNodeView(container, handlers = {}) {
-  const { onSelect = () => {}, onEnter = () => {}, onBackground = () => {} } = handlers;
+  const { onSelect = () => {}, onEnter = () => {}, onBackground = () => {}, onPickVariable = () => {} } = handlers;
 
   const svg = el('svg', { class: 'nv', role: 'group' });
   const pattern = el('pattern', { id: 'nv-grid', width: 24, height: 24, patternUnits: 'userSpaceOnUse' });
@@ -32,6 +35,52 @@ export function createNodeView(container, handlers = {}) {
   viewport.append(dataWiresG, wiresG, nodesG);
   svg.append(viewport);
   container.replaceChildren(svg);
+
+  // プルダウンの候補のメニュー（HTML）。選んでもソースは変わらず、その変数を定義するノードへ移動する
+  const menu = document.createElement('div');
+  menu.className = 'nv-menu';
+  menu.hidden = true;
+  container.append(menu);
+  const closeMenu = () => {
+    menu.hidden = true;
+    menu.replaceChildren();
+  };
+  const openMenu = (pin, ev) => {
+    menu.replaceChildren();
+    const head = document.createElement('div');
+    head.className = 'nv-menu-head';
+    head.textContent = '候補（選んでもソースは変わりません）';
+    menu.append(head);
+    for (const o of pin.options || []) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'nv-menu-item';
+      if (pin.variable && o.binding === pin.variable.binding) b.classList.add('current');
+      b.textContent = `${o.name}${o.type ? `: ${o.type}` : ''}`;
+      b.title = o.node ? 'この変数を定義するノードへ移動' : '定義するノードがありません';
+      b.disabled = !o.node;
+      b.addEventListener('click', () => {
+        closeMenu();
+        if (o.node) onPickVariable(o.node);
+      });
+      menu.append(b);
+    }
+    menu.hidden = false;
+    const box = container.getBoundingClientRect();
+    menu.style.left = `${Math.max(4, Math.min(ev.clientX - box.left, box.width - 190))}px`;
+    menu.style.top = `${Math.max(4, Math.min(ev.clientY - box.top + 8, box.height - 120))}px`;
+  };
+  const onDocPointerDown = (ev) => {
+    if (!menu.hidden && !menu.contains(ev.target)) closeMenu();
+  };
+  const onDocKey = (ev) => {
+    if (ev.key === 'Escape' && !menu.hidden) {
+      closeMenu();
+      ev.stopPropagation();
+    }
+  };
+  document.addEventListener('pointerdown', onDocPointerDown, true);
+  document.addEventListener('keydown', onDocKey, true);
 
   let model = null;
   let selected = null;
@@ -78,6 +127,7 @@ export function createNodeView(container, handlers = {}) {
   const onWheel = (ev) => {
     ev.preventDefault();
     const p = local(ev.clientX, ev.clientY);
+    closeMenu();
     zoomAt(p.x, p.y, Math.exp(-ev.deltaY * 0.0015));
   };
   const onDown = (ev) => {
@@ -180,7 +230,20 @@ export function createNodeView(container, handlers = {}) {
     // データの入力（左）と出力（右）。出力は、定義する変数
     for (const p of n.dataIn) {
       g.append(dot(p, 'in'));
-      g.append(el('text', { class: 'nv-pin-label in', x: p.x + 12, y: p.y, 'dominant-baseline': 'central' }, p.label));
+      if (p.dropdown) {
+        const field = el('g', { class: 'nv-dropdown', role: 'button', 'aria-label': `${p.label}（候補を開く）` });
+        field.append(el('rect', { class: 'nv-field', x: p.x + 9, y: p.y - 9, width: Math.min(n.width - 18, textWidth(p.label) + 16), height: 18, rx: 4 }));
+        field.append(el('text', { class: 'nv-pin-label in nv-field-text', x: p.x + 14, y: p.y, 'dominant-baseline': 'central' }, p.label));
+        field.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          select(n.id);
+          onSelect(n.id);
+          openMenu(p, ev);
+        });
+        g.append(field);
+      } else {
+        g.append(el('text', { class: 'nv-pin-label in', x: p.x + 12, y: p.y, 'dominant-baseline': 'central' }, p.label));
+      }
     }
     for (const p of n.dataOut) {
       g.append(dot(p, 'out'));
@@ -213,7 +276,7 @@ export function createNodeView(container, handlers = {}) {
     nodeEls.clear();
     wireEls = [];
     for (const w of next.wires) {
-      const isData = w.kind === 'data' || w.kind === 'return';
+      const isData = w.kind === 'value' || w.kind === 'read' || w.kind === 'return';
       const path = el('path', { class: `nv-wire wire-${w.kind}`, d: w.d });
       if (isData && w.name) path.append(el('title', {}, w.name));
       (isData ? dataWiresG : wiresG).append(path);
@@ -225,21 +288,25 @@ export function createNodeView(container, handlers = {}) {
       nodeEls.set(n.id, g);
     }
     selected = null;
+    closeMenu();
     svg.classList.remove('has-sel');
     fit();
   }
 
-  // 変数の値の流れの配線を、表示・非表示にする（ピンは残す）
-  function setDataVisible(visible) {
-    svg.classList.toggle('nv-hide-data', !visible);
+  // 変数の定義元の配線（kind: read）を、常に表示するか。表示しないときも、選んだノードの配線は表示する
+  function setReadsVisible(visible) {
+    svg.classList.toggle('nv-show-reads', !!visible);
   }
 
   function destroy() {
     window.removeEventListener('pointermove', onMove);
     window.removeEventListener('pointerup', onUp);
     window.removeEventListener('pointercancel', onUp);
+    document.removeEventListener('pointerdown', onDocPointerDown, true);
+    document.removeEventListener('keydown', onDocKey, true);
+    menu.remove();
     svg.remove();
   }
 
-  return { render, select, fit, setDataVisible, destroy, svg, getSelected: () => selected };
+  return { render, select, fit, setReadsVisible, destroy, svg, getSelected: () => selected };
 }

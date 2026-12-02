@@ -13,7 +13,10 @@ export const MAX_BODY_LINES = 3;
 export const MAX_CALL_ROWS = 4;
 export const MAX_ARG_ROWS = 4;
 
-const HEADERS = { start: '開始', end: '終了', stmt: '文', branch: '分岐', loop: 'ループ', jump: '移動', try: 'try', catch: 'catch', finally: 'finally', case: 'case', nested: '関数' };
+const HEADERS = {
+  start: '開始', end: '終了', new: '生成', method: 'メソッド', func: '関数', declare: '変数宣言', assign: '代入', update: '更新', setprop: 'プロパティ代入',
+  expr: '式', class: 'クラス', import: 'import', nested: '関数宣言', branch: '分岐', loop: 'ループ', jump: '移動', try: 'try', catch: 'catch', finally: 'finally', case: 'case',
+};
 const EDGE_RANK = { true: 0, false: 1, next: 2, fallthrough: 3, loop: 4, exception: 5 };
 
 const finite = (n) => typeof n === 'number' && Number.isFinite(n);
@@ -54,14 +57,34 @@ export function wireCurve(x1, y1, x2, y2, compact = false) {
 
 export const wirePath = (x1, y1, x2, y2) => wireCurve(x1, y1, x2, y2).d;
 
+// ヘッダの文言：種類（と、名前・演算子）。コードの文面は、ノードの入出力のピンが表す
 function headerOf(node) {
-  const label = str(node.label);
-  if (node.kind === 'branch') return label.startsWith('switch') ? 'switch' : 'if';
-  if (node.kind === 'loop' || node.kind === 'jump') {
-    const word = label.match(/^[A-Za-z]+/);
-    if (word) return word[0];
+  const title = clipLabel(str(node.title), 18);
+  const op = str(node.op);
+  switch (node.kind) {
+    case 'new':
+    case 'method':
+    case 'func':
+      return `${HEADERS[node.kind]}: ${title}${node.awaited ? ' await' : ''}`;
+    case 'declare':
+      return `変数宣言${op ? ' ' + op : ''}`;
+    case 'assign':
+      return `代入${op && op !== '=' ? ' ' + op : ''}`;
+    case 'update':
+      return `更新${op ? ' ' + op : ''}`;
+    case 'setprop':
+      return `プロパティ代入: ${title}${op && op !== '=' ? ' ' + op : ''}`;
+    case 'class':
+    case 'nested':
+      return title ? `${HEADERS[node.kind]}: ${title}` : HEADERS[node.kind];
+    case 'branch':
+    case 'loop':
+    case 'jump':
+    case 'case':
+      return title || HEADERS[node.kind];
+    default:
+      return HEADERS[node.kind] || '式';
   }
-  return HEADERS[node.kind] || '文';
 }
 
 // 出ていく矢印を、種類とラベルでまとめて、出口のピンの並びにする。出口が 1 つだけなら、ラベルは付けない
@@ -79,59 +102,29 @@ function outGroups(edges) {
 // ピンの行：左は、実行の入口と、データの入力（条件・反復対象など）。右は、実行の出口と、データの出力（定義する変数）
 function draft(node, groups) {
   const header = headerOf(node);
-  const label = str(node.label);
-  const hasBody = node.kind !== 'start' && node.kind !== 'end' && label !== '' && label !== header;
-  const bodyLines = hasBody ? wrapText(label, BODY_WRAP, MAX_BODY_LINES) : [];
   const inputs = arr(node.inputs).filter((i) => isObj(i) && typeof i.id === 'string' && i.id !== '');
   const outputs = arr(node.outputs).filter((o) => isObj(o) && typeof o.id === 'string' && o.id !== '');
-  const slotOf = new Map(inputs.map((i) => [i.id, i]));
-  const calls = arr(node.calls).filter(isObj);
   const nested = arr(node.nested).filter(isObj);
 
-  // 呼び出しの行（対象・引数のピンは、入力スロットのピンになる）
-  const grouped = new Set();
+  // 入れ子の関数（コールバックなど）の行
   const rows = [];
-  for (const c of calls.slice(0, MAX_CALL_ROWS)) {
-    rows.push({ type: 'call', text: str(c.text) });
-    const ins = isObj(c.inputs) ? c.inputs : null;
-    let argCount = 0;
-    if (ins) {
-      const target = slotOf.get(ins.target);
-      if (target) {
-        rows.push({ type: 'arg', text: slotLabel(target), slotId: target.id });
-        grouped.add(target.id);
-      }
-      for (const id of arr(ins.args)) {
-        const slot = slotOf.get(id);
-        if (!slot || argCount >= MAX_ARG_ROWS) continue;
-        rows.push({ type: 'arg', text: str(slot.text), slotId: slot.id });
-        grouped.add(slot.id);
-        argCount++;
-      }
-    } else {
-      const args = arr(c.args).filter((a) => typeof a === 'string');
-      for (const a of args.slice(0, MAX_ARG_ROWS)) rows.push({ type: 'arg', text: a });
-      argCount = Math.min(args.length, MAX_ARG_ROWS);
-    }
-    const total = (ins ? arr(ins.args).length : arr(c.args).filter((a) => typeof a === 'string').length) + Math.max(0, Number.isInteger(c.argsMore) ? c.argsMore : 0);
-    const more = Math.max(0, total - argCount);
-    if (more > 0) rows.push({ type: 'more', text: `ほか ${more} 件の引数` });
-  }
-  const callsMore = Math.max(0, (Number.isInteger(node.callsMore) ? node.callsMore : 0) + Math.max(0, calls.length - MAX_CALL_ROWS));
-  if (callsMore > 0) rows.push({ type: 'more', text: `ほか ${callsMore} 件の呼び出し` });
   for (const n of nested.slice(0, MAX_CALL_ROWS)) rows.push({ type: 'nested', text: str(n.label) });
+  const nestedMore = Math.max(0, (Number.isInteger(node.nestedMore) ? node.nestedMore : 0) + Math.max(0, nested.length - MAX_CALL_ROWS));
+  if (nestedMore > 0) rows.push({ type: 'more', text: `ほか ${nestedMore} 件の関数` });
 
-  // ピンの行
+  // ピンの行。左：実行の入口と、データの入力（プルダウンは、識別子そのものの入力）。右：実行の出口と、データの出力（戻り値・定義する変数）
   const left = [];
   if (node.kind !== 'start') left.push({ type: 'exec' });
-  for (const i of inputs) if (!grouped.has(i.id)) left.push({ type: 'data', slotId: i.id, label: slotLabel(i), outer: false });
+  for (const i of inputs) {
+    const variable = isObj(i.variable) && typeof i.variable.binding === 'string' ? { name: str(i.variable.name), binding: i.variable.binding } : null;
+    left.push({ type: 'data', slotId: i.id, label: variable ? clipLabel(`${str(i.role)} ▾ ${variable.name}`, 28) : slotLabel(i), variable });
+  }
   const right = groups.map((g) => ({ type: 'exec', key: g.key, kind: g.kind, label: g.label }));
   for (const o of outputs) right.push({ type: 'data', outId: o.id, label: outLabel(o), binding: typeof o.binding === 'string' ? o.binding : null, special: str(o.special) });
   const pinRows = Math.max(1, left.length, right.length);
 
   let w = header.length * CHAR_W * 1.1 + 2 * PAD + 24;
-  for (const l of bodyLines) w = Math.max(w, l.length * CHAR_W + 2 * PAD);
-  for (const r of rows) w = Math.max(w, r.text.length * CHAR_W + 2 * PAD + (r.type === 'arg' ? 14 : 24));
+  for (const r of rows) w = Math.max(w, r.text.length * CHAR_W + 2 * PAD + 24);
   for (let i = 0; i < pinRows; i++) {
     const ll = left[i] && left[i].label ? left[i].label.length : 0;
     const rl = right[i] && right[i].label ? right[i].label.length : 0;
@@ -144,16 +137,12 @@ function draft(node, groups) {
   left.forEach((p, i) => { p.x = 0; p.y = pinY(i); });
   right.forEach((p, i) => { p.x = width; p.y = pinY(i); });
   y += pinRows * ROW_H;
-  const body = bodyLines.map((text, i) => ({ text, x: PAD, y: y + 4 + LINE_H * (i + 0.8) }));
-  if (bodyLines.length > 0) y += 8 + LINE_H * bodyLines.length;
   const placed = rows.map((r) => {
-    const out = { ...r, x: r.type === 'arg' ? PAD + 6 : PAD, y: y + ROW_H * 0.5 };
-    if (r.type === 'call') out.pin = { side: 'out', x: width, y: out.y };
-    if (r.type === 'arg') out.pin = { side: 'in', x: 0, y: out.y };
+    const out = { ...r, x: PAD, y: y + ROW_H * 0.5 };
     y += ROW_H;
     return out;
   });
-  return { header, width, height: Math.ceil(y + 6), left, right, bodyLines: body, rows: placed };
+  return { header, width, height: Math.ceil(y + 6), left, right, bodyLines: [], rows: placed };
 }
 
 // 配置の関数を外から渡せないとき・失敗したときの、単純な並べ方（左から右へ、列ごとに折り返す）
@@ -235,6 +224,19 @@ export function layoutNodes(flow, layoutFn) {
   }
   if (!pos) pos = gridLayout(items);
 
+  // プルダウンの候補：そのノードの位置でスコープに入っている変数と、その変数を定義するノード
+  const bindings = isObj(flow.bindings) ? flow.bindings : {};
+  const scopes = isObj(flow.scopes) ? flow.scopes : {};
+  const defNode = new Map();
+  for (const n of nodes) for (const o of arr(n.outputs)) if (isObj(o) && typeof o.binding === 'string' && !defNode.has(o.binding)) defNode.set(o.binding, n.id);
+  const optionsOf = (n) => arr(scopes[n.scope]).filter((id) => typeof id === 'string' && isObj(bindings[id])).map((id) => ({
+    binding: id,
+    name: str(bindings[id].name),
+    type: str(bindings[id].type),
+    kind: str(bindings[id].kind),
+    node: defNode.get(id) || null,
+  }));
+
   const placed = new Map();
   for (const n of nodes) {
     const d = drafts.get(n.id);
@@ -245,6 +247,7 @@ export function layoutNodes(flow, layoutFn) {
       id: n.id,
       kind: str(n.kind),
       header: d.header,
+      label: str(n.label),
       line: Number.isInteger(n.line) ? n.line : 1,
       endLine: Number.isInteger(n.endLine) ? n.endLine : (Number.isInteger(n.line) ? n.line : 1),
       unreachable: n.unreachable === true,
@@ -254,7 +257,10 @@ export function layoutNodes(flow, layoutFn) {
       height: d.height,
       inPin: leftExec ? { id: `${n.id}:in`, ...at(leftExec) } : null,
       outPins: d.right.filter((p) => p.type === 'exec').map((p) => ({ id: `${n.id}:out:${p.key}`, ...at(p) })),
-      dataIn: d.left.filter((p) => p.type === 'data').map((p) => ({ id: `${n.id}:d:in:${p.slotId}`, ...at(p) })),
+      dataIn: (() => {
+        const options = d.left.some((p) => p.type === 'data' && p.variable) ? optionsOf(n) : [];
+        return d.left.filter((p) => p.type === 'data').map((p) => ({ id: `${n.id}:d:in:${p.slotId}`, ...at(p), dropdown: !!p.variable, ...(p.variable ? { variable: p.variable, options } : {}) }));
+      })(),
       dataOut: d.right.filter((p) => p.type === 'data').map((p) => ({ id: `${n.id}:d:out:${p.outId}`, ...at(p) })),
       bodyLines: d.bodyLines.map(at),
       rows: d.rows.map((r, i) => {
@@ -297,7 +303,7 @@ export function layoutNodes(flow, layoutFn) {
       return;
     }
     const curve = wireCurve(out.x, out.y, to.x, to.y, true);
-    wires.push({ id: `dw${i}`, from: w.from.node, to: w.to.node, fromPin, toPin, kind: w.kind === 'return' ? 'return' : 'data', name: str(w.name), d: curve.d, points: curve.points });
+    wires.push({ id: `dw${i}`, from: w.from.node, to: w.to.node, fromPin, toPin, kind: w.kind === 'return' ? 'return' : w.kind === 'read' ? 'read' : 'value', name: str(w.name), d: curve.d, points: curve.points });
   });
   if (skipped > 0) warnings.push({ type: 'layout-data', message: `表示できないピンへの変数の配線 ${skipped} 本は、表示しません` });
 

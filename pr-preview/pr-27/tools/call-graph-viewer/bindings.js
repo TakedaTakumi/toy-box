@@ -30,6 +30,23 @@ export class Scope {
   }
 }
 
+// プルダウンに出す、値としての変数（関数・クラス・import は含めない）
+export const VARIABLE_KINDS = new Set(['param', 'var', 'let', 'const', 'catch']);
+
+// そのスコープの位置で見える変数の束縛（内側のスコープが先。同名は、内側のものだけ）
+export function visibleBindings(scope, limit = 80) {
+  const seen = new Set();
+  const out = [];
+  for (let sc = scope; sc; sc = sc.parent) {
+    for (const b of sc.names.values()) {
+      if (seen.has(b.name)) continue;
+      seen.add(b.name);
+      if (VARIABLE_KINDS.has(b.kind)) out.push(b);
+    }
+  }
+  return out.slice(0, limit);
+}
+
 export function createBinder() {
   let n = 0;
   const bindings = [];
@@ -147,7 +164,8 @@ export function declareLexicals(binder, statements, scope, typeOf) {
 
 const isTypeNode = (n) => n.type.startsWith('TS') && !TS_EXPRESSION_WRAPPERS.has(n.type);
 
-function* children(node) {
+// 型の注釈などを除いた、式・文の子ノード
+export function* expressionChildren(node) {
   for (const k of Object.keys(node)) {
     if (SKIP_KEYS.has(k) || TYPE_KEYS.has(k)) continue;
     const v = node[k];
@@ -159,10 +177,11 @@ function* children(node) {
   }
 }
 
-// hooks: { binder, typeOf, read(binding|null, name, slot), write(binding|null, name, slot, mode), pinnedCall(node) => {target, args}|null }
+// hooks: { binder, typeOf, read(binding|null, name, slot), write(binding|null, name, slot, mode), skip?(node) => boolean（独立したノードに取り出した部分は、走査しない）, pinnedCall?(node) }
 // slot: 読み出しを関連づける入力スロット。ctx: { depth, exceeded, nested }（走査の深さと、入れ子の関数の中にいる深さ）
 export function scan(node, scope, slot, hooks, ctx) {
   if (!node || typeof node.type !== 'string') return;
+  if (hooks.skip && hooks.skip(node)) return;
   if (ctx.depth >= MAX_SCAN_DEPTH) {
     ctx.exceeded = true;
     return;
@@ -394,6 +413,6 @@ function scanNode(node, scope, slot, h, ctx) {
     case 'JSXSpreadAttribute':
       return s(node.argument);
     default:
-      for (const c of children(node)) s(c);
+      for (const c of expressionChildren(node)) s(c);
   }
 }

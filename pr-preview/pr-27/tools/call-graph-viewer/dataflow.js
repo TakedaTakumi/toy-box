@@ -1,5 +1,8 @@
-// 制御フローの上で、変数の値の流れ（到達する定義）を求める。「この読み出しに届く値は、どの宣言・代入か」を、
-// 定義のピン → 読むピンの配線にする。DOM にもパーサにも依存しない
+// 制御フローの上で、値の流れを求める。
+// - 値の受け渡し（kind: 'value'）：取り出した呼び出し・生成の結果 → それを受け取る入力
+// - 変数の定義元（kind: 'read'）：「この読み出しに届く値は、どの宣言・代入か」（到達定義）を、定義のピン → 読むピンの配線にする
+// - 戻り値（kind: 'return'）：return の値 → 終了ノード
+// DOM にもパーサにも依存しない
 
 export const MAX_DATA_WIRES = 3000;
 export const MAX_DATAFLOW_PASSES = 200;
@@ -79,12 +82,19 @@ export function buildDataflow(nodes, edges) {
     seen.add(key);
     wires.push({ id: `d${wires.length}`, from, to, name, kind });
   };
+  // 取り出した操作（呼び出し・生成）の結果を、受け取る入力へ渡す配線
+  for (const n of nodes) {
+    for (const slot of n.inputs || []) {
+      for (const v of slot.values || []) if (ids.has(v)) add({ node: v, pin: 'r' }, { node: n.id, pin: slot.id }, '', 'value');
+    }
+  }
+  // 変数の定義元（到達定義）から、読む入力への配線
   for (const n of nodes) {
     for (const slot of n.inputs || []) {
       for (const r of slot.reads || []) {
         const set = IN.get(n.id) && IN.get(n.id).get(r.binding);
         if (!set) continue;
-        for (const d of set) add(defInfo.get(d), { node: n.id, pin: slot.id }, r.name, 'data');
+        for (const d of set) add(defInfo.get(d), { node: n.id, pin: slot.id }, r.name, 'read');
       }
     }
   }
