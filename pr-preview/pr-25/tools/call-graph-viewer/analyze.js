@@ -3,6 +3,8 @@
 export const MAX_SOURCE_LENGTH = 500_000;
 export const MAX_NODES = 500;
 export const MAX_EXTERNAL_NODES = 100;
+export const MAX_EDGES = 3000;
+export const MAX_DEPTH = 400;
 export const MAX_CALLEE_TEXT = 60;
 export const PARSER_OPTIONS = Object.freeze({
   sourceType: 'module',
@@ -11,6 +13,7 @@ export const PARSER_OPTIONS = Object.freeze({
 });
 
 const TOP_LEVEL_ID = '(top-level)';
+const DEFAULT_EXPORT_NAME = '(default)';
 const SKIP_KEYS = new Set(['loc', 'extra', 'leadingComments', 'trailingComments', 'innerComments', 'comments', 'tokens', 'errors']);
 const FUNCTION_VALUE_TYPES = new Set(['ArrowFunctionExpression', 'FunctionExpression']);
 const ANONYMOUS_FUNCTION_TYPES = new Set(['ArrowFunctionExpression', 'FunctionExpression', 'ObjectMethod']);
@@ -104,7 +107,10 @@ export function analyze(source, parse, options = {}) {
   if (source.length > MAX_SOURCE_LENGTH) {
     return emptyResult([{ type: 'source-too-large', message: `ソースが大きすぎます（上限 ${MAX_SOURCE_LENGTH} 文字）` }]);
   }
-  const maxNodes = Number.isInteger(options.maxNodes) && options.maxNodes > 0 ? options.maxNodes : MAX_NODES;
+  const opts = options && typeof options === 'object' ? options : {};
+  const limit = (value, fallback) => (Number.isInteger(value) && value > 0 ? value : fallback);
+  const maxNodes = limit(opts.maxNodes, MAX_NODES);
+  const maxEdges = limit(opts.maxEdges, MAX_EDGES);
 
   let ast;
   try {
@@ -146,9 +152,14 @@ export function analyze(source, parse, options = {}) {
   // ctx: { fnId: 呼び出し元の関数ID, className: this のクラス名, scope: 変数の型 }
   const visit = (node, ctx, hint) => {
     switch (node.type) {
+      case 'ExportDefaultDeclaration': {
+        if (node.declaration) visit(node.declaration, ctx, { className: DEFAULT_EXPORT_NAME, fnName: DEFAULT_EXPORT_NAME });
+        return;
+      }
       case 'FunctionDeclaration': {
-        if (node.id) {
-          const fnId = define(node.id.name, 'function', node);
+        const name = node.id ? node.id.name : hint && hint.fnName;
+        if (name) {
+          const fnId = define(name, 'function', node);
           visitChildren(node, enterFunction(node, fnId, ctx));
           return;
         }
@@ -174,8 +185,10 @@ export function analyze(source, parse, options = {}) {
       }
       case 'ClassDeclaration':
       case 'ClassExpression': {
-        const className = (node.id && node.id.name) || (hint && hint.className) || null;
-        if (className && !classes.has(className)) classes.set(className, { astNode: node, hasConstructor: false });
+        // 名前のないクラスも、this.m() が別のクラスに混ざらないよう位置つきの名前を付ける
+        const className = (node.id && node.id.name) || (hint && hint.className)
+          || `(anonymous@${node.loc ? node.loc.start.line : 0}:${node.loc ? node.loc.start.column : 0})`;
+        if (!classes.has(className)) classes.set(className, { astNode: node, hasConstructor: false });
         visitChildren(node, { fnId: ctx.fnId, className, scope: ctx.scope });
         return;
       }
@@ -201,6 +214,11 @@ export function analyze(source, parse, options = {}) {
         break;
       }
       default:
+        if (hint && hint.fnName && FUNCTION_VALUE_TYPES.has(node.type)) {
+          const fnId = define(hint.fnName, 'function', node);
+          visitChildren(node, enterFunction(node, fnId, ctx));
+          return;
+        }
         if (ANONYMOUS_FUNCTION_TYPES.has(node.type)) {
           visitChildren(node, enterFunction(node, ctx.fnId, ctx));
           return;
@@ -219,11 +237,29 @@ export function analyze(source, parse, options = {}) {
     visitChildren(node, ctx);
   };
 
+  let depth = 0;
+  let depthExceeded = false;
   const visitChildren = (node, ctx) => {
-    for (const child of childNodes(node)) visit(child, ctx);
+    if (depth >= MAX_DEPTH) {
+      depthExceeded = true;
+      return;
+    }
+    depth++;
+    try {
+      for (const child of childNodes(node)) visit(child, ctx);
+    } finally {
+      depth--;
+    }
   };
 
-  visitChildren(root.program, { fnId: null, className: null, scope: new Scope(null) });
+  try {
+    visitChildren(root.program, { fnId: null, className: null, scope: new Scope(null) });
+  } catch (e) {
+    warnings.push({ type: 'analyze-error', message: `解析の途中で打ち切りました: ${String((e && e.message) || e)}` });
+  }
+  if (depthExceeded) {
+    warnings.push({ type: 'depth-limit', message: `深くネストした部分（深さ ${MAX_DEPTH} 超）は解析を打ち切りました` });
+  }
 
   // コンストラクタを書いていないクラスでも、new されていれば暗黙のコンストラクタをノードにする
   for (const name of new Set(rawCalls.map((c) => c.newClass))) {
@@ -249,16 +285,17 @@ export function analyze(source, parse, options = {}) {
   }
 
   const edgeMap = new Map();
+  const droppedEdges = new Set();
   const addEdge = (from, to, line) => {
     const k = from + '\0' + to;
     const edge = edgeMap.get(k);
     if (edge) edge.lines.push(line);
-    else edgeMap.set(k, { from, to, lines: [line] });
+    else if (edgeMap.size < maxEdges) edgeMap.set(k, { from, to, lines: [line] });
+    else droppedEdges.add(k);
   };
 
   const unresolved = [];
   let unresolvedCalls = 0;
-  let needsTopLevel = false;
   for (const call of rawCalls) {
     const targets = call.key ? byName.get(call.key) : null;
     const from = call.from === null ? TOP_LEVEL_ID : call.from;
@@ -271,7 +308,6 @@ export function analyze(source, parse, options = {}) {
       unresolved.push({ from, text: call.text, line: call.line });
       continue;
     }
-    if (call.from === null) needsTopLevel = true;
     for (const to of targets) addEdge(from, to, call.line);
   }
 
@@ -293,15 +329,19 @@ export function analyze(source, parse, options = {}) {
   }
   for (const u of unresolved) {
     if (!chosenTexts.has(u.text)) continue;
-    if (u.from === TOP_LEVEL_ID) needsTopLevel = true;
     addEdge(u.from, 'ext:' + u.text, u.line);
   }
 
-  if (needsTopLevel) kept.unshift({ id: TOP_LEVEL_ID, name: TOP_LEVEL_ID, kind: 'module', line: 1 });
+  if (droppedEdges.size > 0) {
+    warnings.push({ type: 'edge-limit', message: `呼び出しの矢印が多いため、先頭の ${edgeMap.size} 本だけ表示します（打ち切り ${droppedEdges.size} 本）` });
+  }
+  const edges = [...edgeMap.values()];
+  const usedIds = new Set(edges.flatMap((e) => [e.from, e.to]));
+  if (usedIds.has(TOP_LEVEL_ID)) kept.unshift({ id: TOP_LEVEL_ID, name: TOP_LEVEL_ID, kind: 'module', line: 1 });
 
   if (unresolvedCalls > 0) {
     warnings.push({ type: 'unresolved-calls', message: `呼び出し先を特定できなかった呼び出しが ${unresolvedCalls} 件あります（外部ライブラリ・動的呼び出しなど）。点線のノードで表示します` });
   }
 
-  return { nodes: [...kept, ...externalNodes], edges: [...edgeMap.values()], warnings, stats: { unresolvedCalls } };
+  return { nodes: [...kept, ...externalNodes.filter((n) => usedIds.has(n.id))], edges, warnings, stats: { unresolvedCalls } };
 }

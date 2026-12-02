@@ -43,7 +43,11 @@
 </ul>
 <h2>解析の範囲</h2>
 <ul>
-<li>ノードにするもの：関数宣言、変数に代入したアロー関数・関数式、クラスのメソッドとプロパティの関数</li>
+<li>ノードにするもの：関数宣言、変数に代入したアロー関数・関数式、クラスのメソッドとプロパティの関数<ul>
+<li>名前のない <code>export default</code> の関数・アロー関数・クラスは、<code>(default)</code> という名前にする（クラスのメソッドは <code>(default).m</code>）</li>
+<li>名前のないクラス式は、<code>(anonymous@行:列)</code> という名前にする</li>
+</ul>
+</li>
 <li>呼び出しの解決：型チェッカーを使わない<strong>名前と簡易な型の追跡</strong><ul>
 <li><code>foo()</code> は関数 <code>foo</code> に、<code>this.bar()</code> は同じクラスの <code>bar</code> に、<code>Cls.baz()</code> は <code>Cls.baz</code> に接続する</li>
 <li><code>x.m()</code> は、<code>x</code> の型が分かれば <code>Type.m</code> に接続する。型は <code>const x = new Type()</code>、型注釈（<code>const x: Type</code>、引数 <code>(x: Type)</code>、<code>Type&lt;T&gt;</code> は <code>Type</code> として扱う）から拾う</li>
@@ -64,8 +68,9 @@
 </li>
 <li><code>new Cls()</code> は <code>Cls.constructor</code> に接続する。コンストラクタを書いていないクラスは、<code>new</code> されていれば暗黙のコンストラクタをノードにする（定義行はクラスの宣言行）。クラスが見つからない <code>new</code> は、外部ノードになる</li>
 <li>コールバック、動的呼び出し、<code>eval</code>、動的 <code>import</code> は扱わない</li>
+<li>計算キーのメソッド（<code>[k]() {}</code>）は、ノードにしない</li>
 <li>オブジェクトリテラルのメソッドや無名関数は、ノードにせず、囲んでいる関数の呼び出しとして扱う</li>
-<li>ソースは 50 万文字まで、関数は 500 件まで、外部ノードは 100 件まで。超えると警告する</li>
+<li>ソースは 50 万文字まで、関数は 500 件まで、外部ノードは 100 件まで、矢印は 3000 本まで。式のネストは深さ 400 まで。超えると警告し、超えた部分は表示しない</li>
 <li>構文エラーがあっても、回復できた範囲で表示し、警告を出す</li>
 </ul>
 <h2>構成</h2>
