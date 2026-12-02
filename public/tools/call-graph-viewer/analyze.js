@@ -123,14 +123,17 @@ export function analyze(source, parse, options = {}) {
 
   const nodes = [];
   const rawCalls = [];
-  const knownClasses = new Set();
+  const classes = new Map();
 
-  const define = (name, kind, astNode) => {
+  const nodeAt = (name, kind, astNode) => {
     const line = astNode.loc ? astNode.loc.start.line : 1;
     const column = astNode.loc ? astNode.loc.start.column : 0;
-    const id = `${name}@${line}:${column}`;
-    nodes.push({ id, name, kind, line });
-    return id;
+    return { id: `${name}@${line}:${column}`, name, kind, line };
+  };
+  const define = (name, kind, astNode) => {
+    const node = nodeAt(name, kind, astNode);
+    nodes.push(node);
+    return node.id;
   };
 
   // 関数の本体用の文脈。引数の型注釈を新しいスコープに登録する
@@ -172,7 +175,7 @@ export function analyze(source, parse, options = {}) {
       case 'ClassDeclaration':
       case 'ClassExpression': {
         const className = (node.id && node.id.name) || (hint && hint.className) || null;
-        if (className) knownClasses.add(className);
+        if (className && !classes.has(className)) classes.set(className, { astNode: node, hasConstructor: false });
         visitChildren(node, { fnId: ctx.fnId, className, scope: ctx.scope });
         return;
       }
@@ -180,6 +183,7 @@ export function analyze(source, parse, options = {}) {
       case 'ClassPrivateMethod': {
         const name = node.kind === 'constructor' ? 'constructor' : node.computed ? null : keyName(node.key);
         if (name && ctx.className) {
+          if (name === 'constructor' && classes.has(ctx.className)) classes.get(ctx.className).hasConstructor = true;
           const fnId = define(`${ctx.className}.${name}`, 'method', node);
           visitChildren(node, enterFunction(node, fnId, ctx));
           return;
@@ -221,6 +225,12 @@ export function analyze(source, parse, options = {}) {
 
   visitChildren(root.program, { fnId: null, className: null, scope: new Scope(null) });
 
+  // コンストラクタを書いていないクラスでも、new されていれば暗黙のコンストラクタをノードにする
+  for (const name of new Set(rawCalls.map((c) => c.newClass))) {
+    const info = name && classes.get(name);
+    if (info && !info.hasConstructor) nodes.push({ ...nodeAt(`${name}.constructor`, 'method', info.astNode), implicit: true });
+  }
+
   const kept = nodes.slice(0, maxNodes);
   if (nodes.length > kept.length) {
     warnings.push({ type: 'node-limit', message: `関数が多すぎるため、先頭の ${kept.length} 件だけ表示します（全 ${nodes.length} 件）` });
@@ -257,8 +267,6 @@ export function analyze(source, parse, options = {}) {
       continue;
     }
     if (!targets) {
-      // コンストラクタを持たないクラスの new は、辿る先がないだけで未解決ではない
-      if (call.newClass && knownClasses.has(call.newClass)) continue;
       unresolvedCalls++;
       unresolved.push({ from, text: call.text, line: call.line });
       continue;

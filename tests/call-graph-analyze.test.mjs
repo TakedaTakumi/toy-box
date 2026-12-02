@@ -29,8 +29,8 @@ test('関数宣言・アロー関数・クラスメソッドの呼び出しを�
     function helper() {}
     function c() { new C(); }
   `);
-  assert.deepEqual(names(r).sort(), ['C.c', 'C.d', 'a', 'b', 'c', 'helper'].sort());
-  assert.deepEqual(edgePairs(r), ['C.c->C.d', 'C.d->helper', 'a->b', 'b->c'].sort());
+  assert.deepEqual(names(r).sort(), ['C.c', 'C.constructor', 'C.d', 'a', 'b', 'c', 'helper'].sort());
+  assert.deepEqual(edgePairs(r), ['C.c->C.d', 'C.d->helper', 'a->b', 'b->c', 'c->C.constructor'].sort());
 });
 
 test('再帰と相互再帰がエッジになる', () => {
@@ -177,7 +177,7 @@ const CART = `
 
 test('new で作った変数経由のメソッド呼び出しを、そのクラスに接続する', () => {
   const r = run(CART + 'function main() { const c = new Cart(); c.add(1); c.total(); }');
-  assert.deepEqual(edgePairs(r), ['main->Cart.add', 'main->Cart.total']);
+  assert.deepEqual(edgePairs(r), ['main->Cart.add', 'main->Cart.constructor', 'main->Cart.total']);
 });
 
 test('引数や変数の型注釈から、メソッド呼び出しを接続する', () => {
@@ -213,9 +213,37 @@ test('トップレベルの未解決の呼び出しも、(top-level) から外�
   assert.deepEqual(externalPairs(r), ['(top-level)->console.log']);
 });
 
-test('コンストラクタのないクラスの new は、外部ノードにしない', () => {
+test('コンストラクタのないクラスの new は、暗黙のコンストラクタのノードにつなぎ、未知のクラスの new は外部ノードにする', () => {
   const r = run(CART + 'function f() { new Cart(); new Missing(); }');
+  assert.deepEqual(edgePairs(r), ['f->Cart.constructor']);
   assert.deepEqual(externalPairs(r), ['f->new Missing']);
+});
+
+test('暗黙のコンストラクタは、クラスの宣言行を定義行にし、new された回数だけ呼び出し行を持つ', () => {
+  const r = run('class A {\n  m() {}\n}\nfunction f() { new A();\n new A(); }');
+  const ctor = r.nodes.find((n) => n.name === 'A.constructor');
+  assert.equal(ctor.line, 1);
+  assert.equal(ctor.implicit, true);
+  assert.deepEqual(r.edges.find((e) => e.to === ctor.id).lines, [4, 5]);
+});
+
+test('new されていないクラスには、暗黙のコンストラクタのノードを作らない', () => {
+  const r = run('class A { m() {} }\nclass B {}\nnew B();');
+  assert.deepEqual(names(r).sort(), ['A.m', 'B.constructor', '(top-level)'].sort());
+});
+
+test('明示したコンストラクタがあるクラスには、暗黙のノードを重ねて作らない', () => {
+  const r = run('class A {\n  constructor() { init(); }\n}\nfunction init() {}\nnew A();');
+  const ctors = r.nodes.filter((n) => n.name === 'A.constructor');
+  assert.equal(ctors.length, 1);
+  assert.equal(ctors[0].implicit, undefined);
+  assert.equal(ctors[0].line, 2);
+  assert.deepEqual(edgePairs(r), ['(top-level)->A.constructor', 'A.constructor->init']);
+});
+
+test('クラス式に代入したクラスの new も、暗黙のコンストラクタにつなぐ', () => {
+  const r = run('const K = class { m() {} };\nfunction f() { new K(); }');
+  assert.deepEqual(edgePairs(r), ['f->K.constructor']);
 });
 
 test('外部ノードは、件数に上限があり、呼び出し回数の多いものを残す', () => {
