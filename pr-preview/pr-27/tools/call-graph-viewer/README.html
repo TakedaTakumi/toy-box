@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>関数呼び出しグラフ・ビューア</title>
+<style>
+  :root { color-scheme: light dark; --bg:#f4f6fb; --surface:#fff; --ink:#1c2438; --muted:#5d6a85; --line:#dde3ef; --accent:#4f6bed; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#11151f; --surface:#1a2030; --ink:#e8ecf6; --muted:#9aa6c0; --line:#2b3550; --accent:#8da2ff; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); line-height:1.8;
+    font-family: system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", "Yu Gothic", sans-serif; }
+  main { max-width: 52rem; margin: 0 auto; padding: 32px 16px 64px; }
+  nav a { color: var(--accent); }
+  article { margin-top: 16px; padding: 8px 24px 24px; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; overflow-wrap: anywhere; }
+  h1 { font-size: 1.6rem; }
+  h2 { margin-top: 2rem; padding-left: 12px; border-left: 4px solid var(--accent); font-size: 1.25rem; }
+  a { color: var(--accent); }
+  code { padding: 1px 5px; border-radius: 4px; background: var(--bg); font-size: .9em; }
+  pre { padding: 12px 16px; border-radius: 8px; background: var(--bg); overflow-x: auto; }
+  pre code { padding: 0; background: none; }
+  .table-wrap { overflow-x: auto; }
+  table { border-collapse: collapse; }
+  th, td { padding: 6px 10px; border: 1px solid var(--line); text-align: left; vertical-align: top; }
+  th { background: var(--bg); }
+</style>
+</head>
+<body>
+<main>
+<nav><a href="../../">&larr; toy-box 一覧へ</a> / <a href="./">プロトタイプを開く</a></nav>
+<article>
+<h1>関数呼び出しグラフ・ビューア</h1>
+<p>JS / TS のコードを貼り付けると、関数を点、呼び出しを矢印にして表示する、読み取り専用のビューアです。ノード形式のコードエディタを作る前段として、「コードをノードで見ると理解しやすいか」を確かめる試作です。</p>
+<h2>使い方</h2>
+<ul>
+<li>左のテキスト欄にコードを貼り付けて「解析」を押す（「サンプル」で例を読み込める）</li>
+<li>ノードをクリックすると、呼び出し元・呼び出し先を強調表示し、ソース欄で<strong>定義行</strong>を選択する。詳細には、呼び出し元ごとの呼び出し行がボタンで並び、押すとその行へ飛ぶ</li>
+<li>ソース欄には行番号を表示する（折り返しはせず、横にスクロールする）。ジャンプした行には帯を重ねる。タッチ操作の環境では、キーボードが開かないよう、テキスト欄にフォーカスせず、帯だけで位置を示す</li>
+<li>ソースを編集して再解析していない間は、統計に「ソース編集済み」と表示する（グラフの行番号は古いまま）</li>
+<li>矢印をクリックすると、ソース欄で<strong>呼び出し行</strong>を選択する。同じ矢印を続けてクリックすると、次の呼び出し行へ進む</li>
+<li>ホイールやピンチで拡大縮小、ドラッグで移動できる</li>
+</ul>
+<h3>関数の中を見る（制御フロー）</h3>
+<ul>
+<li>関数ノードを<strong>ダブルクリック</strong>（または詳細の「中を見る」）で、図が、その関数の制御フロー（文を 1 ノードとするフローチャート）に切り替わる。<code>(top-level)</code> は、ソースのトップレベルの流れを表示する</li>
+<li>上部のパンくず（「全体 › main › Cart.add」）か、Esc で戻る</li>
+<li>文のノードには、その文の中の呼び出し（<code>→ c.add</code>）と、入れ子の関数（<code>ƒ (2行目)</code>）を載せる。ノードをクリックすると、詳細に、中に入れる関数のボタンが並ぶ。中に入れる先が 1 つだけなら、ダブルクリックでも入れる<ul>
+<li>呼び出し先の関数の中へ、続けて入れる。コールバックなどの入れ子の関数は、1 つのノードに畳み、クリックで中に入れる</li>
+<li>解決できなかった呼び出し（外部のライブラリなど）は、灰色で示し、中には入れない</li>
+</ul>
+</li>
+<li>分岐は「はい／いいえ」、ループは「くり返す／終わる」の矢印、例外は点線の矢印。<code>return</code> や <code>throw</code> の後ろなど、どこからも到達しない文は薄く表示する</li>
+<li>ソースを編集して再解析していない間は、位置がずれるので、中に入れない</li>
+</ul>
+<h2>解析の範囲</h2>
+<ul>
+<li>ノードにするもの：関数宣言、変数に代入したアロー関数・関数式、クラスのメソッドとプロパティの関数<ul>
+<li>名前のない <code>export default</code> の関数・アロー関数・クラスは、<code>(default)</code> という名前にする（クラスのメソッドは <code>(default).m</code>）</li>
+<li>名前のないクラス式は、<code>(anonymous@行:列)</code> という名前にする</li>
+</ul>
+</li>
+<li>呼び出しの解決：型チェッカーを使わない<strong>名前と簡易な型の追跡</strong><ul>
+<li><code>foo()</code> は関数 <code>foo</code> に、<code>this.bar()</code> は同じクラスの <code>bar</code> に、<code>Cls.baz()</code> は <code>Cls.baz</code> に接続する</li>
+<li><code>this</code> は、クラスのメソッド・クラスプロパティの関数・アロー関数でだけ、同じクラスを指すとみなす。<code>function</code> 式、オブジェクトリテラルのメソッド、入れ子の関数宣言の中の <code>this.m()</code> は接続しない</li>
+<li><code>x.m()</code> は、<code>x</code> の型が分かれば <code>Type.m</code> に接続する。型は <code>const x = new Type()</code>、型注釈（<code>const x: Type</code>、引数 <code>(x: Type)</code>、<code>Type&lt;T&gt;</code> は <code>Type</code> として扱う）から拾う</li>
+<li>トップレベルでの呼び出しは <code>(top-level)</code> ノードから出る</li>
+</ul>
+</li>
+<li>同名の関数が複数ある場合は、全てに接続して警告する</li>
+<li>変数の型は関数ごとのスコープで追跡し、ブロックスコープは区別しない。分割代入・レスト引数・<code>catch</code> の変数は、型が不明な変数として、外側の同名変数を隠す</li>
+<li><code>new Foo()</code> は、<code>Foo.constructor</code> がなければ、同名の関数 <code>Foo</code>（ES5 式のコンストラクタ関数）に接続する</li>
+<li>行番号は、画面の行（<code>\n</code> 区切り）に揃える。U+2028 / U+2029 は空白に、単独の <code>\r</code> は改行に置き換えて解析する</li>
+</ul>
+<h2>制御フローの範囲</h2>
+<ul>
+<li>文のノード：開始・終了、各文（1 文 = 1 ノード）、<code>if</code>・<code>switch</code>・<code>case</code>、<code>for</code>・<code>while</code>・<code>do-while</code>・<code>for-in</code>・<code>for-of</code>、<code>try</code>・<code>catch</code>・<code>finally</code>、<code>return</code>・<code>throw</code>・<code>break</code>・<code>continue</code>（ラベル付きを含む）、入れ子の関数（<code>ƒ</code>）</li>
+<li>式の中の分岐（<code>?:</code>・<code>&amp;&amp;</code>・<code>||</code>・<code>??</code>）は、分けずに、その文の 1 ノードとして扱う</li>
+<li><code>await</code>・<code>yield</code> は、その文の一部として扱う（非同期の順序は表さない）</li>
+<li><code>try</code> の中の <code>throw</code> は <code>catch</code> へ、それ以外は終了へつなぐ。呼び出しが投げる例外は、<code>try</code> から <code>catch</code> への 1 本の矢印で表す</li>
+<li><code>finally</code> は、正常終了と例外の経路だけにつなぐ。<code>return</code>・<code>break</code> が <code>finally</code> を通る経路は表さない</li>
+<li>コールバックは、何回・どの順で呼ばれるかを表さない</li>
+<li>暗黙のコンストラクタと外部ノードは、本体がないので、中に入れない</li>
+<li>文は 300 件まで、文のネストは深さ 200 まで。超えると警告し、超えた部分は表示しない</li>
+</ul>
+<h2>既知の限界</h2>
+<ul>
+<li>型を追えない呼び出しは接続しない。戻り値の型、配列の要素、<code>this.x</code> のプロパティ、ユニオン型・修飾名の型注釈などが該当する</li>
+<li>接続しなかった呼び出し（<code>this.items.push</code>、<code>console.log</code> など）は、呼び出し式ごとの<strong>外部ノード</strong>（点線）として表示する<ul>
+<li>同じ呼び出し式は、呼び出し元が違っても1つのノードにまとめる。矢印のクリックで、呼び出し行へ飛べる</li>
+<li>「外部の呼び出しを表示」のチェックで、表示を切り替えられる</li>
+<li>ノードが増えすぎないよう、呼び出し回数の多い100件までを表示する。全体の件数は警告に出す</li>
+</ul>
+</li>
+<li><code>new Cls()</code> は <code>Cls.constructor</code> に接続する。コンストラクタを書いていないクラスは、<code>new</code> されていれば暗黙のコンストラクタをノードにする（定義行はクラスの宣言行）。クラスが見つからない <code>new</code> は、外部ノードになる</li>
+<li>コールバック、動的呼び出し、<code>eval</code>、動的 <code>import</code> は扱わない</li>
+<li>計算キーのメソッド（<code>[k]() {}</code>）は、ノードにしない</li>
+<li>オブジェクトリテラルのメソッドや無名関数は、ノードにせず、囲んでいる関数の呼び出しとして扱う</li>
+<li>ソースは 50 万文字まで、関数は 500 件まで、外部ノードは 100 件まで、矢印は 3000 本まで。式のネストは深さ 400 まで。超えると警告し、超えた部分は表示しない<ul>
+<li>関数が上限を超えたときは、省いた関数との間の呼び出しは、外部ノードにせず、件数だけを警告に出す</li>
+</ul>
+</li>
+<li>行番号欄は、横スクロールバーの分の下余白を固定値（24px）で持つ。スクロールバーが重ねて表示される環境（macOS など）では、最下端までスクロールしたときに、行番号と本文が数 px ずれる可能性がある（未検証）</li>
+<li>構文エラーがあっても、回復できた範囲で表示し、警告を出す</li>
+</ul>
+<h2>構成</h2>
+<ul>
+<li><code>analyze.js</code>：解析ロジック。パーサを外から渡す純粋関数で、DOM に依存しない（<code>tests/call-graph-analyze.test.mjs</code> でテスト）</li>
+<li><code>flow.js</code>：関数の制御フローを作る（DOM に依存しない。<code>tests/call-graph-flow.test.mjs</code> でテスト）</li>
+<li><code>ast-util.js</code>・<code>normalize.js</code>：解析と制御フローで共有する、AST の走査・呼び出し式の表示名・改行の正規化</li>
+<li><code>lines.js</code>：行数と各行の位置を求める（画面の行番号とジャンプ用。<code>tests/call-graph-view.test.mjs</code> でテスト）</li>
+<li><code>graph-view.js</code>：外部ノードの表示切替と、矢印の呼び出し行の巡回（DOM に依存しない。同じテストファイルでテスト）</li>
+<li><code>index.html</code>：画面。パーサ（<code>@babel/parser</code>）と描画（Cytoscape.js + dagre）は CDN から読み込むので、ネットワークが必要<ul>
+<li>描画ライブラリ（クラシックスクリプト）3 本は、SRI（<code>integrity</code>）で内容を検証する</li>
+<li><code>@babel/parser</code> は ES モジュールとして読み込むため、SRI を付けられない（版は固定している）</li>
+</ul>
+</li>
+</ul>
+
+</article>
+</main>
+</body>
+</html>
