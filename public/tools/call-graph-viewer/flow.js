@@ -7,6 +7,8 @@ export const MAX_FLOW_NODES = 300;
 export const MAX_FLOW_DEPTH = 200;
 export const MAX_FLOW_CALLS = 8;
 export const MAX_FLOW_LABEL = 60;
+export const MAX_FLOW_ARGS = 4;
+export const MAX_FLOW_ARG_LABEL = 24;
 
 const FUNCTION_TYPES = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression', 'ClassMethod', 'ClassPrivateMethod', 'ObjectMethod']);
 const CALL_TYPES = new Set(['CallExpression', 'OptionalCallExpression', 'NewExpression']);
@@ -60,9 +62,9 @@ export function buildFlow(source, parse, range, options = {}) {
   let depthExceeded = false;
 
   const slice = (n) => (n && Number.isInteger(n.start) && Number.isInteger(n.end) ? src.slice(n.start, n.end) : '');
-  const clip = (text) => {
+  const clip = (text, max = MAX_FLOW_LABEL) => {
     const t = text.replace(/\s+/g, ' ').trim();
-    return t.length > MAX_FLOW_LABEL ? t.slice(0, MAX_FLOW_LABEL) + '…' : t;
+    return t.length > max ? t.slice(0, max) + '…' : t;
   };
   const lineOf = (n) => (n && n.loc ? n.loc.start.line : 1);
   const endLineOf = (n) => (n && n.loc ? n.loc.end.line : 1);
@@ -82,7 +84,13 @@ export function buildFlow(source, parse, range, options = {}) {
       }
       if (CALL_TYPES.has(n.type)) {
         const offset = n.callee && Number.isInteger(n.callee.start) ? n.callee.start : n.start;
-        calls.push({ text: calleeText(src, n).display, offset });
+        const args = n.arguments || [];
+        calls.push({
+          text: calleeText(src, n).display,
+          offset,
+          args: args.slice(0, MAX_FLOW_ARGS).map((a) => clip(slice(a), MAX_FLOW_ARG_LABEL)),
+          argsMore: Math.max(0, args.length - MAX_FLOW_ARGS),
+        });
       }
       const kids = [...childNodes(n)];
       for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]);
