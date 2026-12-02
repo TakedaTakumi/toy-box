@@ -2,15 +2,21 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fc from 'fast-check';
 import { parse as babelParse } from '@babel/parser';
-import { analyze, PARSER_OPTIONS, MAX_SOURCE_LENGTH, MAX_NODES, MAX_UNRESOLVED_PER_NODE, MAX_CALLEE_TEXT } from '../public/tools/call-graph-viewer/analyze.js';
+import { analyze, PARSER_OPTIONS, MAX_SOURCE_LENGTH, MAX_NODES, MAX_EXTERNAL_NODES, MAX_CALLEE_TEXT } from '../public/tools/call-graph-viewer/analyze.js';
 
 const parse = (src) => babelParse(src, PARSER_OPTIONS);
 const run = (src, options) => analyze(src, parse, options);
 const names = (r) => r.nodes.map((n) => n.name);
-const edgePairs = (r) => {
-  const nameOf = new Map(r.nodes.map((n) => [n.id, n.name]));
-  return r.edges.map((e) => `${nameOf.get(e.from)}->${nameOf.get(e.to)}`).sort();
+const pairsWhere = (r, isTarget) => {
+  const byId = new Map(r.nodes.map((n) => [n.id, n]));
+  return r.edges
+    .filter((e) => isTarget(byId.get(e.to)))
+    .map((e) => `${byId.get(e.from).name}->${byId.get(e.to).name}`)
+    .sort();
 };
+// 定義のある関数どうしの呼び出し／外部（呼び出し先を特定できなかった呼び出し）への呼び出し
+const edgePairs = (r) => pairsWhere(r, (n) => n.kind !== 'external');
+const externalPairs = (r) => pairsWhere(r, (n) => n.kind === 'external');
 
 test('関数宣言・アロー関数・クラスメソッドの呼び出しを辿る', () => {
   const r = run(`
@@ -51,9 +57,10 @@ test('トップレベルの呼び出しは (top-level) ノードから出る', (
   assert.deepEqual(edgePairs(r), ['(top-level)->main']);
 });
 
-test('呼び出し先が特定できないものは件数だけ警告する', () => {
+test('呼び出し先が特定できないものは、外部ノードにして、件数を警告する', () => {
   const r = run('function a() { console.log(1); unknown(); }');
-  assert.equal(r.edges.length, 0);
+  assert.deepEqual(edgePairs(r), []);
+  assert.deepEqual(externalPairs(r), ['a->console.log', 'a->unknown']);
   assert.equal(r.stats.unresolvedCalls, 2);
   assert.ok(r.warnings.some((w) => w.type === 'unresolved-calls'));
 });
@@ -98,7 +105,7 @@ test('不正な入力（型違い・空・過大）でも例外を投げない',
 test('ノード数の上限を超えたら打ち切って警告する', () => {
   const src = Array.from({ length: 12 }, (_, i) => `function f${i}() { f${(i + 1) % 12}(); }`).join('\n');
   const r = run(src, { maxNodes: 5 });
-  assert.equal(r.nodes.length, 5);
+  assert.equal(r.nodes.filter((n) => n.kind !== 'external').length, 5);
   assert.ok(r.warnings.some((w) => w.type === 'node-limit'));
   const ids = new Set(r.nodes.map((n) => n.id));
   for (const e of r.edges) assert.ok(ids.has(e.from) && ids.has(e.to));
@@ -183,30 +190,51 @@ test('内側の同名の変数が、外側の型を隠す', () => {
   assert.deepEqual(edgePairs(r), ['f->h', 'h->Shop.add']);
   const r2 = run(CART + 'function f(c: Cart) { const h = (c) => c.add(); h(); }');
   assert.deepEqual(edgePairs(r2), ['f->h']);
-  assert.ok(r2.nodes.find((n) => n.name === 'h').unresolved.includes('c.add'));
+  assert.deepEqual(externalPairs(r2), ['h->c.add']);
 });
 
-test('型が分からない変数の呼び出しは、ノードに未解決として残る', () => {
+test('型が分からない変数の呼び出しは、外部ノードとして表示する', () => {
   const r = run(CART + 'function f(x: any, y: Cart[]) { x.add(); y.map(1); console.log(1); }');
-  const f = r.nodes.find((n) => n.name === 'f');
-  assert.deepEqual(f.unresolved, ['x.add', 'y.map', 'console.log']);
-  assert.equal(f.unresolvedCount, 3);
+  assert.deepEqual(externalPairs(r), ['f->console.log', 'f->x.add', 'f->y.map']);
+  assert.ok(r.nodes.filter((n) => n.kind === 'external').every((n) => n.id.startsWith('ext:')));
 });
 
-test('コンストラクタのないクラスの new は、未解決に数えない', () => {
+test('同じ呼び出し式は、呼び出し元が違っても1つの外部ノードにまとまり、呼び出し行を保つ', () => {
+  const r = run('function a() { console.log(1);\n console.log(2); }\nfunction b() { console.log(3); }');
+  const ext = r.nodes.filter((n) => n.kind === 'external');
+  assert.equal(ext.length, 1);
+  assert.equal(ext[0].line, 1);
+  const byFrom = Object.fromEntries(r.edges.map((e) => [r.nodes.find((n) => n.id === e.from).name, e.lines]));
+  assert.deepEqual(byFrom, { a: [1, 2], b: [3] });
+});
+
+test('トップレベルの未解決の呼び出しも、(top-level) から外部ノードへつながる', () => {
+  const r = run('console.log(1);');
+  assert.deepEqual(externalPairs(r), ['(top-level)->console.log']);
+});
+
+test('コンストラクタのないクラスの new は、外部ノードにしない', () => {
   const r = run(CART + 'function f() { new Cart(); new Missing(); }');
-  assert.deepEqual(r.nodes.find((n) => n.name === 'f').unresolved, ['new Missing']);
+  assert.deepEqual(externalPairs(r), ['f->new Missing']);
 });
 
-test('未解決の記録は、件数・長さに上限がある', () => {
-  const calls = Array.from({ length: MAX_UNRESOLVED_PER_NODE + 10 }, (_, i) => `ext${i}.run();`).join(' ');
+test('外部ノードは、件数に上限があり、呼び出し回数の多いものを残す', () => {
+  const many = Array.from({ length: MAX_EXTERNAL_NODES + 10 }, (_, i) => `ext${i}.run();`).join(' ');
+  const r = run(`function f() { ${many} popular(); popular(); popular(); }`);
+  const ext = r.nodes.filter((n) => n.kind === 'external');
+  assert.equal(ext.length, MAX_EXTERNAL_NODES);
+  assert.ok(ext.some((n) => n.name === 'popular'));
+  assert.ok(r.warnings.some((w) => w.type === 'external-limit'));
+  assert.equal(r.stats.unresolvedCalls, MAX_EXTERNAL_NODES + 13);
+  const ids = new Set(r.nodes.map((n) => n.id));
+  for (const e of r.edges) assert.ok(ids.has(e.from) && ids.has(e.to));
+});
+
+test('外部ノードの表示名は、長さに上限がある', () => {
   const long = 'x'.repeat(MAX_CALLEE_TEXT * 3);
-  const r = run(`function f() { ${calls} ${long}(); }`);
-  const f = r.nodes[0];
-  assert.equal(f.unresolved.length, MAX_UNRESOLVED_PER_NODE);
-  assert.equal(f.unresolvedCount, MAX_UNRESOLVED_PER_NODE + 11);
-  const r2 = run(`function g() { ${long}(); }`);
-  assert.ok(r2.nodes[0].unresolved[0].length <= MAX_CALLEE_TEXT + 1);
+  const r = run(`function g() { ${long}(); }`);
+  const ext = r.nodes.find((n) => n.kind === 'external');
+  assert.ok(ext.name.length <= MAX_CALLEE_TEXT + 1);
 });
 
 test('ジェネリクスは基底のクラスに解決し、ユニオン・修飾名・欠損などは未解決にして、例外を投げない', () => {
@@ -214,7 +242,7 @@ test('ジェネリクスは基底のクラスに解決し、ユニオン・修�
     function f(a: Cart<number>, b: Cart | Shop, c: ns.Cart, d: [Cart], e: typeof Cart, g = null, ...h) {
       a.total(); b.total(); c.total(); d.total(); e.total(); g.total(); h.total();
     }`);
-  assert.equal(r.nodes.find((n) => n.name === 'f').unresolvedCount, 6);
+  assert.equal(externalPairs(r).length, 6);
   assert.deepEqual(edgePairs(r), ['f->Cart.total']);
 });
 
@@ -227,6 +255,6 @@ test('生成したインスタンス経由の呼び出しが、そのまま復�
     }).join('\n');
     const r = run(`class Box { ${methods} }\n${fns}`);
     assert.deepEqual(edgePairs(r), g.calls.map(([a, b]) => `fn${a}->Box.m${b}`).sort());
-    for (const n of r.nodes) assert.equal(n.unresolvedCount, 0);
+    assert.equal(r.nodes.filter((n) => n.kind === 'external').length, 0);
   }), { numRuns: 100 });
 });
