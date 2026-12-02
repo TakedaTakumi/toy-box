@@ -23,6 +23,7 @@
   --node-ext: #f4f5f7;
   --nv-head-ink: #ffffff;
   --data: #2b6fe0;
+  --op-var: #b7791f;
   --flow-branch: #6d4ad8;
   --flow-branch-bg: #efeafd;
   --node-ext-line: #8593a8;
@@ -54,6 +55,7 @@
     --node-ext: #1d283a;
     --nv-head-ink: #0f1722;
     --data: #6aa8ff;
+    --op-var: #e0b04a;
     --flow-branch: #b69cff;
     --flow-branch-bg: #2a2150;
     --node-ext-line: #7b8ca5;
@@ -104,7 +106,10 @@ body[data-view="flow"] .crumbs { display: flex; }
 .kind-branch .nv-head, .kind-case .nv-head { fill: var(--flow-branch); }
 .kind-loop .nv-head { fill: var(--node-line); }
 .kind-jump .nv-head { fill: var(--node-method-line); }
-.kind-try .nv-head, .kind-catch .nv-head, .kind-finally .nv-head, .kind-nested .nv-head { fill: var(--node-ext-line); }
+.kind-try .nv-head, .kind-catch .nv-head, .kind-finally .nv-head, .kind-nested .nv-head, .kind-expr .nv-head, .kind-class .nv-head, .kind-import .nv-head { fill: var(--node-ext-line); }
+.kind-new .nv-head { fill: var(--node-line); }
+.kind-method .nv-head, .kind-func .nv-head { fill: var(--data); }
+.kind-declare .nv-head, .kind-assign .nv-head, .kind-update .nv-head, .kind-setprop .nv-head { fill: var(--op-var); }
 .nv-code { fill: var(--ink); white-space: pre; }
 .nv-row { fill: var(--ink); font-size: 11.5px; white-space: pre; }
 .nv-call { font-weight: 700; }
@@ -114,13 +119,26 @@ body[data-view="flow"] .crumbs { display: flex; }
 .nv-pin.data { fill: var(--data); stroke: var(--surface); stroke-width: 1; }
 .nv-pin-label { fill: var(--muted); font-size: 11px; white-space: pre; }
 .nv-pin-label.out { fill: var(--ink); }
+.nv-field { fill: var(--bg); stroke: var(--line); stroke-width: 1; }
+.nv-dropdown { cursor: pointer; }
+.nv-dropdown:hover .nv-field { stroke: var(--sel); }
+.nv-field-text { fill: var(--ink); }
+#graph { position: relative; }
+.nv-menu { position: absolute; z-index: 5; min-width: 170px; max-height: 260px; overflow: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18); font-size: 0.8125rem; }
+.nv-menu[hidden] { display: none; }
+.nv-menu-head { padding: 6px 10px; color: var(--muted); font-size: 0.6875rem; border-bottom: 1px solid var(--line); }
+.nv-menu-item { display: block; width: 100%; text-align: left; border: 0; border-radius: 0; padding: 5px 10px; font-family: var(--mono); font-size: 0.75rem; background: transparent; }
+.nv-menu-item:hover:not(:disabled) { background: var(--bg); }
+.nv-menu-item.current { font-weight: 700; color: var(--sel); }
+.nv-menu-item:disabled { color: var(--muted); cursor: default; }
 .nv-wire { fill: none; stroke: var(--ink); stroke-opacity: 0.55; stroke-width: 1.8; }
 .wire-loop { stroke: var(--node-line); stroke-opacity: 0.85; }
 .wire-exception { stroke: var(--warn); stroke-opacity: 0.9; stroke-dasharray: 6 4; }
 .wire-fallthrough { stroke-dasharray: 3 4; }
-.wire-data { stroke: var(--data); stroke-opacity: 0.45; stroke-width: 1.4; }
+.wire-value { stroke: var(--data); stroke-opacity: 0.8; stroke-width: 2; }
 .wire-return { stroke: var(--data); stroke-opacity: 0.45; stroke-width: 1.4; stroke-dasharray: 2 4; }
-.nv-hide-data .wire-data, .nv-hide-data .wire-return { display: none; }
+.wire-read { stroke: var(--data); stroke-opacity: 0.4; stroke-width: 1.4; display: none; }
+.nv-show-reads .wire-read, .wire-read.hl { display: inline; }
 .nv-wire.hl { stroke: var(--sel); stroke-opacity: 1; stroke-width: 3; }
 .nv-node { cursor: pointer; outline: none; }
 .nv-node:focus-visible .nv-card { stroke: var(--sel); stroke-width: 2.5; }
@@ -157,7 +175,10 @@ body[data-view="flow"] .calls-only, body:not([data-view="flow"]) .flow-only { di
         <span><i style="border-color:var(--node-line);background:var(--node)"></i>ループ</span>
         <span><i style="border-color:var(--node-method-line);background:var(--node-method)"></i>return・throw など</span>
         <span><i style="border-color:var(--node-ext-line);background:var(--node-ext);border-style:dashed"></i>try・入れ子の関数</span>
-        <span><i style="border-color:var(--data);background:var(--data);border-radius:50%"></i>変数・式</span>
+        <span><i style="border-color:var(--data);background:var(--data);border-radius:50%"></i>入出力（値）</span>
+        <span><i style="border-color:var(--data);background:var(--data)"></i>メソッド・関数</span>
+        <span><i style="border-color:var(--node-line);background:var(--node-line)"></i>生成</span>
+        <span><i style="border-color:var(--op-var);background:var(--op-var)"></i>変数宣言・代入</span>
       </span>
       <span class="legend calls-only">
         <span><i style="border-color:var(--node-line);background:var(--node)"></i>関数</span>
@@ -165,7 +186,7 @@ body[data-view="flow"] .calls-only, body:not([data-view="flow"]) .flow-only { di
         <span><i style="border-color:var(--node-ext-line);background:var(--node-ext);border-style:dashed"></i>外部</span>
       </span>
       <label class="calls-only"><input type="checkbox" id="showExt" checked>外部の呼び出しを表示</label>
-      <label class="flow-only"><input type="checkbox" id="showData" checked>変数の配線を表示</label>
+      <label class="flow-only"><input type="checkbox" id="showData">変数の定義元の配線を常に表示</label>
       <button type="button" id="fit">全体表示</button>
     </div>
     <div id="crumbs" class="crumbs" aria-label="今見ている関数"></div>
@@ -319,7 +340,7 @@ function clearSelection() {
   if (cy) cy.elements().removeClass('sel hl dim');
   if (nodeView) nodeView.select(null);
   $('info').textContent = trail.length > 0
-    ? 'ノードでその文の位置を表示します。呼び出しや ƒ のボタン（またはダブルクリック）で、その関数の中に入れます。ドラッグで移動、ホイールかピンチで拡大縮小'
+    ? 'ノードでその操作の位置を表示します。呼び出しや ƒ のボタン（またはダブルクリック）で、その関数の中に入れます。▾ の欄は、スコープ内の変数の一覧（選んでも変更されません）。ドラッグで移動、ホイールかピンチで拡大縮小'
     : 'ノードで定義の位置、矢印で呼び出しの位置をソース欄に表示します。ノードのダブルクリックで、関数の中を見られます';
 }
 
@@ -475,9 +496,15 @@ function renderFlow(entry, flow) {
     onSelect: (id) => selectFlowNode(flowById.get(id)),
     onEnter: (id) => enterFromFlowNode(flowById.get(id)),
     onBackground: clearSelection,
+    // プルダウンの候補を選ぶと、その変数を定義するノードへ移動する（ソースは書き換えない）
+    onPickVariable: (id) => {
+      if (!flowById.has(id)) return;
+      nodeView.select(id);
+      selectFlowNode(flowById.get(id));
+    },
   });
   nodeView.render(model);
-  nodeView.setDataVisible($('showData').checked);
+  nodeView.setReadsVisible($('showData').checked);
 
   const count = flow.nodes.filter((n) => n.kind !== 'start' && n.kind !== 'end').length;
   setStat(`${entry.name}：文 ${count} 件`);
@@ -627,7 +654,7 @@ document.addEventListener('keydown', (ev) => {
   if (ev.key === 'Escape' && trail.length > 0) goTo(trail.length - 1);
 });
 $('showExt').addEventListener('change', () => { if (trail.length === 0) render(lastResult); });
-$('showData').addEventListener('change', () => { if (nodeView) nodeView.setDataVisible($('showData').checked); });
+$('showData').addEventListener('change', () => { if (nodeView) nodeView.setReadsVisible($('showData').checked); });
 $('fit').addEventListener('click', () => (nodeView ? nodeView.fit() : fitView()));
 $('sample').addEventListener('click', () => { src.value = SAMPLE; run(); });
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => cy && cy.style(styleSheet()));

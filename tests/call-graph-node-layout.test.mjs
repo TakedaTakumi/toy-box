@@ -7,7 +7,7 @@ import { analyze, PARSER_OPTIONS } from '../public/tools/call-graph-viewer/analy
 import { buildFlow, MAX_FLOW_ARGS } from '../public/tools/call-graph-viewer/flow.js';
 import {
   layoutNodes, wrapText, wirePath, wireCurve, gridLayout, makeDagreLayout,
-  MIN_W, MAX_W, HEADER_H, MAX_BODY_LINES, BODY_WRAP, MAX_CALL_ROWS, MAX_ARG_ROWS,
+  MIN_W, MAX_W, HEADER_H, MAX_BODY_LINES, MAX_CALL_ROWS,
 } from '../public/tools/call-graph-viewer/node-layout.js';
 import { program } from './flow-arbitraries.mjs';
 
@@ -20,7 +20,7 @@ function flowOf(src, name = 'f') {
   return buildFlow(src, parse, node.range);
 }
 const modelOf = (src, layoutFn = dagreLayout) => layoutNodes(flowOf(src), layoutFn);
-const byLabel = (model, text) => model.nodes.find((n) => n.bodyLines.map((l) => l.text).join('').startsWith(text));
+const byLabel = (model, text) => model.nodes.find((n) => n.label.startsWith(text));
 
 // どの結果でも成り立つ性質
 function checkModel(model) {
@@ -103,50 +103,71 @@ test('分岐・ループ・try は、出口のピンが複数あり、ラベル�
   checkModel(m);
 });
 
-test('ヘッダは、構文の種類を表す（if / switch / for / return など）', () => {
-  const m = modelOf('function f(x, xs) { if (x) return 1; switch (x) { case 1: break; default: throw e; } for (const y of xs) continue; function g() {} try { a(); } finally { b(); } }');
+test('ヘッダは、操作の種類（と、名前・演算子）を表す', () => {
+  const src = 'function f(x, xs, o) { const c = new Cart(); c.add(x); use(x); x += 1; o.p = 2; x++; delete o.k; if (x) return 1; switch (x) { case 1: break; default: throw e; } for (const y of xs) continue; function g() {} try { a(); } finally { b(); } }';
+  const m = modelOf(src);
   const headers = m.nodes.map((n) => n.header);
-  for (const h of ['開始', 'if', 'return', 'switch', 'case', 'break', 'throw', 'for', 'continue', '関数', 'try', 'finally', '終了']) assert.ok(headers.includes(h), h);
-  assert.ok(m.nodes.find((n) => n.header === 'default:' || n.header === 'case'));
+  for (const h of ['開始', '生成: Cart', '変数宣言 const', 'メソッド: add', '関数: use', '代入 +=', 'プロパティ代入: p', '更新 ++', '式', 'if', 'return', 'switch', 'case', 'default', 'break', 'throw', 'for-of', 'continue', '関数宣言: g', 'try', 'finally', '終了']) {
+    assert.ok(headers.includes(h), `${h} が無い: ${headers.join(' / ')}`);
+  }
+  assert.ok(!headers.includes('文'));
   checkModel(m);
 });
 
-test('呼び出しは、1 行ずつ並び、戻り値のピンを右に、引数のピンを左に持つ', () => {
-  const m = modelOf('function f(x) { run(x, 2); }');
-  const n = byLabel(m, 'run(x, 2);');
-  assert.deepEqual(n.rows.map((r) => [r.type, r.text]), [['call', 'run'], ['arg', 'x'], ['arg', '2']]);
-  assert.equal(n.rows[0].pin.x, n.x + n.width);
-  assert.equal(n.rows[1].pin.x, n.x);
+test('メソッド実行は、対象と引数の入力ピン（左）と、戻り値の出力ピン（右）を持つ。識別子そのものの入力は、プルダウンになる', () => {
+  const m = modelOf('function f(o, a) { o.run(a, a + 1); }');
+  const n = byLabel(m, 'o.run');
+  assert.deepEqual(n.dataIn.map((p) => [p.label, p.dropdown]), [['対象 ▾ o', true], ['引数 ▾ a', true], ['引数: a + 1', false]]);
+  assert.deepEqual(n.dataOut.map((p) => p.label), ['戻り値']);
+  for (const p of n.dataIn) assert.equal(p.x, n.x);
+  for (const p of n.dataOut) assert.equal(p.x, n.x + n.width);
+  assert.deepEqual(n.rows, []);
   checkModel(m);
 });
 
-test('呼び出し・引数が多いときは、行数に上限を設け、残りは件数の行で示す', () => {
-  const args = Array.from({ length: MAX_FLOW_ARGS + 3 }, (_, i) => `a${i}`).join(', ');
-  const calls = Array.from({ length: MAX_CALL_ROWS + 3 }, (_, i) => `c${i}()`).join(' + ');
-  const m1 = modelOf(`function f() { run(${args}); }`);
-  const n1 = byLabel(m1, 'run(');
-  assert.equal(n1.rows.filter((r) => r.type === 'arg').length, Math.min(MAX_FLOW_ARGS, MAX_ARG_ROWS));
-  assert.ok(n1.rows.some((r) => r.type === 'more' && r.text.includes('3 件の引数')));
-  const m2 = modelOf(`function f() { x = ${calls}; }`);
-  const n2 = byLabel(m2, 'x =');
-  assert.equal(n2.rows.filter((r) => r.type === 'call').length, MAX_CALL_ROWS);
-  assert.ok(n2.rows.some((r) => r.type === 'more' && r.text.includes('3 件の呼び出し')));
-  checkModel(m1);
-  checkModel(m2);
+test('プルダウンは、そのノードの位置でスコープに入っている変数を、候補（内側が先）として持ち、定義するノードを指す', () => {
+  const m = modelOf('function f(a) { let x = 1; { let y = 2; use(x); } use(y); }');
+  const uses = m.nodes.filter((n) => n.header === '関数: use');
+  const pin = uses[0].dataIn[0];
+  assert.deepEqual(pin.options.map((o) => o.name), ['y', 'a', 'x']);
+  assert.equal(pin.variable.name, 'x');
+  assert.equal(pin.options.find((o) => o.name === 'a').node, m.nodes[0].id);
+  assert.equal(pin.options.find((o) => o.name === 'x').node, byLabel(m, 'let x').id);
+  assert.equal(pin.options.find((o) => o.name === 'y').node, byLabel(m, 'let y').id);
+  assert.ok(pin.options.every((o) => m.nodes.some((n) => n.id === o.node)));
+  // ブロックの外では、内側の y はスコープに入らない（y は、グローバルの未定義の名前）
+  assert.deepEqual(uses[1].dataIn.map((p) => p.dropdown), [false]);
+  checkModel(m);
 });
 
-test('長いコードは、折り返し、行数の上限で切る', () => {
+test('式（識別子でないもの）の入力は、プルダウンにならず、候補を持たない', () => {
+  const m = modelOf('function f(x, n) { if (x > n) { a(); } }');
+  const cond = m.nodes.find((n) => n.header === 'if');
+  assert.deepEqual(cond.dataIn.map((p) => [p.label, p.dropdown, p.options]), [['条件: x > n', false, undefined]]);
+});
+
+test('引数が多い呼び出しは、上限までの入力ピンと、残りを 1 つにまとめたピンを持つ', () => {
+  const names = Array.from({ length: MAX_FLOW_ARGS + 3 }, (_, i) => `a${i}`).join(', ');
+  const m = modelOf(`function f(${names}) { run(${names}); }`);
+  const n = byLabel(m, 'run(');
+  assert.equal(n.dataIn.length, MAX_FLOW_ARGS + 1);
+  assert.equal(n.dataIn[MAX_FLOW_ARGS].label, '引数: ほか 3 件');
+  checkModel(m);
+});
+
+test('ラベルが長い式の入力は、クリップされ、ノードの幅に収まる', () => {
   const m = modelOf(`function f() { x = '${'a'.repeat(300)}'; }`);
-  const n = m.nodes.find((x) => x.header === '文');
-  assert.ok(n.bodyLines.length <= MAX_BODY_LINES);
-  assert.ok(n.bodyLines.every((l) => l.text.length <= BODY_WRAP));
+  const n = m.nodes.find((x) => x.header.startsWith('代入'));
+  assert.ok(n.dataIn.every((p) => p.label.length <= 29));
+  assert.ok(n.width <= MAX_W);
   checkModel(m);
 });
 
 test('入れ子の関数は、行として載せる', () => {
   const m = modelOf('function f(xs) { xs.forEach((y) => { a(y); }); }');
-  const n = byLabel(m, 'xs.forEach');
+  const n = m.nodes.find((x) => x.header === 'メソッド: forEach');
   assert.deepEqual(n.rows.filter((r) => r.type === 'nested').map((r) => r.text), ['ƒ (1行目)']);
+  checkModel(m);
 });
 
 test('矢印は、配線 1 本ずつになり、配線の端点は、ピンの座標と一致する', () => {
@@ -264,9 +285,9 @@ test('変数は、左右のデータピンになる。引数と定義は右の�
   const m = modelOf('function f(xs: number[], n: number): number { let s = 0; for (const v of xs) { if (v > n) { s += v; } } return s; }');
   const labels = (n, side) => n[side].map((p) => p.label);
   assert.deepEqual(labels(m.nodes[0], 'dataOut'), ['xs: number[]', 'n: number']);
-  assert.deepEqual(labels(byLabel(m, 'let s'), 'dataOut'), ['s: number']);
-  assert.deepEqual(labels(m.nodes.find((n) => n.header === 'for'), 'dataIn'), ['反復対象: xs']);
-  assert.deepEqual(labels(m.nodes.find((n) => n.header === 'for'), 'dataOut'), ['v']);
+  assert.deepEqual(labels(m.nodes.find((n) => n.header === '変数宣言 let'), 'dataOut'), ['s: number']);
+  assert.deepEqual(labels(m.nodes.find((n) => n.header === 'for-of'), 'dataIn'), ['反復対象 ▾ xs']);
+  assert.deepEqual(labels(m.nodes.find((n) => n.header === 'for-of'), 'dataOut'), ['v']);
   assert.deepEqual(labels(m.nodes.find((n) => n.header === 'if'), 'dataIn'), ['条件: v > n']);
   assert.deepEqual(labels(m.nodes[m.nodes.length - 1], 'dataIn'), ['戻り値: number']);
   for (const n of m.nodes) {
@@ -277,13 +298,15 @@ test('変数は、左右のデータピンになる。引数と定義は右の�
   checkNoOverlap(m);
 });
 
-test('変数の配線は、定義の出力ピンから、読む入力ピンにつながり、戻り値の配線も含む', () => {
-  const flow = flowOf('function f(x) { return x; }');
+test('配線は、値の受け渡し（value）・変数の定義元（read）・戻り値（return）に分かれ、ピンの座標につながる', () => {
+  const flow = flowOf('function f(c) { const t = g(c.size()); return t; }');
   const m = layoutNodes(flow, dagreLayout);
-  const data = m.wires.filter((w) => w.kind === 'data' || w.kind === 'return');
-  assert.deepEqual(data.map((w) => [w.kind, w.name]).sort(), [['data', 'x'], ['return', '戻り値']]);
+  const kinds = (k) => m.wires.filter((w) => w.kind === k).map((w) => w.name).sort();
+  assert.deepEqual(kinds('value'), ['', '']);
+  assert.deepEqual(kinds('read'), ['c', 't']);
+  assert.deepEqual(kinds('return'), ['戻り値']);
   const byId = new Map(m.nodes.flatMap((n) => [...n.dataIn, ...n.dataOut]).map((p) => [p.id, p]));
-  for (const w of data) assert.ok(byId.has(w.fromPin) && byId.has(w.toPin));
+  for (const w of m.wires.filter((x) => x.kind === 'value' || x.kind === 'read' || x.kind === 'return')) assert.ok(byId.has(w.fromPin) && byId.has(w.toPin));
   checkModel(m);
 });
 
