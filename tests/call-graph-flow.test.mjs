@@ -4,7 +4,7 @@ import fc from 'fast-check';
 import { parse as babelParse } from '@babel/parser';
 import { analyze, PARSER_OPTIONS, MAX_SOURCE_LENGTH } from '../public/tools/call-graph-viewer/analyze.js';
 import { program } from './flow-arbitraries.mjs';
-import { buildFlow, MAX_FLOW_NODES, MAX_FLOW_DEPTH, MAX_FLOW_CALLS, MAX_FLOW_LABEL, MAX_FLOW_ARGS } from '../public/tools/call-graph-viewer/flow.js';
+import { buildFlow, MAX_FLOW_NODES, MAX_FLOW_DEPTH, MAX_FLOW_CALLS, MAX_FLOW_LABEL, MAX_FLOW_ARGS, MAX_FLOW_OPS, MAX_FLOW_SLOT_LABEL } from '../public/tools/call-graph-viewer/flow.js';
 
 const parse = (src) => babelParse(src, PARSER_OPTIONS);
 
@@ -73,7 +73,7 @@ test('else のない if は、いいえが次の文につながる。else if は
 
 test('ループは、くり返す・終わるに分かれ、本体から先頭へ戻る。break と continue をつなぐ', () => {
   const { flow } = flowOf('function f(xs) { while (xs) { if (a()) continue; if (b()) break; c(); } d(); }', 'f');
-  has(flow, 'while (xs)->if (a())[true:くり返す]');
+  has(flow, 'while (xs)->a()[true:くり返す]');
   has(flow, 'while (xs)->d();[false:終わる]');
   has(flow, 'c();->while (xs)[loop]');
   has(flow, 'continue;->while (xs)[loop]');
@@ -89,11 +89,12 @@ test('for / for-of / for-in の見出しを、ラベルにする', () => {
   checkInvariants(flow);
 });
 
-test('do-while は、本体の先頭へ戻る', () => {
+test('do-while は、本体の先頭へ戻る。条件の呼び出しは、毎回、本体のあとに実行される', () => {
   const { flow } = flowOf('function f() { do { a(); b(); } while (c()); d(); }', 'f');
   has(flow, 'while (c())->a();[loop:くり返す]');
   has(flow, 'while (c())->d();[false:終わる]');
-  has(flow, 'b();->while (c())[next]');
+  has(flow, 'b();->c()[next]');
+  has(flow, 'c()->while (c())[next]');
   checkInvariants(flow);
 });
 
@@ -145,10 +146,11 @@ test('return の後ろの文は、到達できない印が付く。return は終
   checkInvariants(flow);
 });
 
-test('式だけのアロー関数は、return の 1 ノードになる', () => {
+test('式だけのアロー関数は、式の中の呼び出しを取り出し、return のノードで受ける', () => {
   const { flow } = flowOf('const g = (x) => x + h(x);\nfunction h() {}', 'g');
-  assert.deepEqual(flow.nodes.map((n) => n.kind), ['start', 'jump', 'end']);
-  assert.equal(flow.nodes[1].label, 'return x + h(x)');
+  assert.deepEqual(flow.nodes.map((n) => n.kind), ['start', 'func', 'jump', 'end']);
+  assert.equal(flow.nodes[2].label, 'return x + h(x)');
+  assert.equal(flow.nodes[2].inputs[0].text, 'x + ‹h›');
   assert.deepEqual(flow.nodes[1].calls.map((c) => c.text), ['h']);
   checkInvariants(flow);
 });
@@ -172,16 +174,17 @@ test('暗黙のコンストラクタと外部ノードは、範囲を持たな�
   for (const n of r.nodes.filter((x) => x.implicit || x.kind === 'external')) assert.equal(n.range, undefined, n.name);
 });
 
-test('呼び出しは、文の中でソース順に、解決できたものを analyze の結果と位置で結べる', () => {
+test('呼び出しは、評価順に独立したノードになり、各ノードの呼び出しの位置は、analyze の結果と結べる', () => {
   const src = 'function f() {\n  console.log(g(1), h(2));\n}\nfunction g() {}\nfunction h() {}';
   const { r, flow } = flowOf(src, 'f');
-  const stmt = flow.nodes.find((n) => n.kind === 'stmt');
-  assert.deepEqual(stmt.calls.map((c) => c.text), ['console.log', 'g', 'h']);
+  assert.deepEqual(flow.nodes.slice(1, 4).map((n) => [n.kind, n.title]), [['func', 'g'], ['func', 'h'], ['method', 'log']]);
   const byOffset = new Map(r.calls.map((c) => [c.offset, c.to]));
   const idOf = (name) => r.nodes.find((n) => n.name === name).id;
-  assert.equal(byOffset.has(stmt.calls[0].offset), false);
-  assert.deepEqual(byOffset.get(stmt.calls[1].offset), [idOf('g')]);
-  assert.deepEqual(byOffset.get(stmt.calls[2].offset), [idOf('h')]);
+  const [g, h, log] = flow.nodes.slice(1, 4);
+  assert.equal(byOffset.has(log.calls[0].offset), false);
+  assert.deepEqual(byOffset.get(g.calls[0].offset), [idOf('g')]);
+  assert.deepEqual(byOffset.get(h.calls[0].offset), [idOf('h')]);
+  assert.equal(log.label, 'console.log(g(1), h(2));');
 });
 
 test('入れ子の関数は、1 つのノードに畳み、その範囲から制御フローに入れる', () => {
@@ -211,11 +214,14 @@ test('ラベルは長さに上限があり、改行や連続する空白は 1 �
   assert.equal(stmt.endLine, 4);
 });
 
-test('1 つのノードに載せる呼び出しは上限があり、残りは件数で示す', () => {
-  const calls = Array.from({ length: MAX_FLOW_CALLS + 5 }, (_, i) => `c${i}()`).join(' + ');
+test('1 つの式から取り出す操作の数には上限がある。超えた呼び出しは、式の中に残り、件数で示す', () => {
+  const calls = Array.from({ length: MAX_FLOW_OPS + 10 }, (_, i) => `c${i}()`).join(' + ');
   const { flow } = flowOf(`function f() { x = ${calls}; }`, 'f');
-  assert.equal(flow.nodes[1].calls.length, MAX_FLOW_CALLS);
-  assert.equal(flow.nodes[1].callsMore, 5);
+  assert.equal(flow.nodes.filter((n) => n.kind === 'func').length, MAX_FLOW_OPS);
+  const assign = flow.nodes.find((n) => n.kind === 'assign');
+  assert.equal(assign.calls.length, MAX_FLOW_CALLS);
+  assert.equal(assign.callsMore, 10 - MAX_FLOW_CALLS);
+  checkInvariants(flow);
 });
 
 test('文が多すぎるときは、先頭の上限件数で打ち切り、警告する。開始と終了は残る', () => {
@@ -325,15 +331,177 @@ test('関数がソース全体を占めていても、トップレベルと取�
   assert.equal(buildFlow(src, parse, f.range, { program: true }).title, '(top-level)');
 });
 
-test('呼び出しは、引数のソース文字列を、個数と長さに上限をつけて持つ', () => {
+test('呼び出しの引数は、入力スロットになる。個数と長さに上限があり、残りは 1 つのスロットにまとめる', () => {
   const long = 'z'.repeat(100);
-  const { flow } = flowOf(`function f(x) { run(x, 1 + 2, '${long}', ...xs, a, b, c); new K(1); noargs(); }`, 'f');
-  const [run, k, noargs] = [flow.nodes[1].calls[0], flow.nodes[2].calls[0], flow.nodes[3].calls[0]];
-  assert.deepEqual(run.args.slice(0, 2), ['x', '1 + 2']);
-  assert.equal(run.args.length, MAX_FLOW_ARGS);
-  assert.equal(run.argsMore, 7 - MAX_FLOW_ARGS);
-  assert.ok(run.args[2].length <= 25);
-  assert.deepEqual(k.args, ['1']);
-  assert.deepEqual(noargs.args, []);
-  assert.equal(noargs.argsMore, 0);
+  const { flow } = flowOf(`function f(x, a, b, c, xs) { run(x, 1 + 2, '${long}', ...xs, a, b, c); new K(1); noargs(); }`, 'f');
+  const [run, k, noargs] = [flow.nodes[1], flow.nodes[2], flow.nodes[3]];
+  assert.equal(run.inputs.length, MAX_FLOW_ARGS + 1);
+  assert.deepEqual(run.inputs.slice(0, 2).map((i) => i.text), ['x', '1 + 2']);
+  assert.ok(run.inputs[2].text.length <= MAX_FLOW_SLOT_LABEL + 1);
+  assert.equal(run.inputs[MAX_FLOW_ARGS].text, 'ほか 1 件');
+  assert.deepEqual(run.inputs[MAX_FLOW_ARGS].reads.map((r) => r.name), ['c']);
+  assert.deepEqual(k.inputs.map((i) => i.text), ['1']);
+  assert.deepEqual(noargs.inputs, []);
+});
+
+// --- 1 操作 = 1 ノード ---
+const kinds = (flow) => flow.nodes.map((n) => n.kind);
+const valueWires = (flow) => flow.dataWires.filter((w) => w.kind === 'value').map((w) => `${flow.nodes.find((n) => n.id === w.from.node).label}->${flow.nodes.find((n) => n.id === w.to.node).label}`);
+
+test('入れ子の呼び出しは、評価順（内側が先）の独立したノードになり、結果が次のノードの入力に配線される', () => {
+  const { flow } = flowOf('function f(c) { console.log(format(String(c.total()))); }', 'f');
+  assert.deepEqual(flow.nodes.slice(1, 5).map((n) => `${n.kind}:${n.title}`), ['method:total', 'func:String', 'func:format', 'method:log']);
+  assert.deepEqual(flow.nodes.slice(1, 5).map((n) => n.inputs.map((i) => i.text).join(',')), ['c', '‹total›', '‹String›', 'console,‹format›']);
+  assert.deepEqual(valueWires(flow), ['c.total()->String(c.total())', 'String(c.total())->format(String(c.total()))', 'format(String(c.total()))->console.log(format(String(c.total())));']);
+  has(flow, 'c.total()->String(c.total())[next]');
+  assert.equal(flow.nodes[4].label, 'console.log(format(String(c.total())));');
+  checkInvariants(flow);
+});
+
+test('生成は「生成」ノード、変数の宣言は「変数宣言」ノードになり、生成の出力が宣言の初期値に配線される', () => {
+  const { flow } = flowOf('function f(p) { const c = new Cart(p); }', 'f');
+  assert.deepEqual(kinds(flow), ['start', 'new', 'declare', 'end']);
+  const [, made, decl] = flow.nodes;
+  assert.equal(made.title, 'Cart');
+  assert.deepEqual(made.outputs.map((o) => [o.id, o.type]), [['r', 'Cart']]);
+  assert.deepEqual(decl.inputs.map((i) => [i.role, i.text, i.values]), [['初期値', '‹new Cart›', [made.id]]]);
+  assert.deepEqual(decl.outputs.map((o) => [o.name, o.type]), [['c', 'Cart']]);
+  assert.equal(decl.op, 'const');
+  assert.equal(decl.label, 'const c = new Cart(p);');
+  assert.deepEqual(valueWires(flow), ['new Cart(p)->const c = new Cart(p);']);
+});
+
+test('「文」のノードは作らない。式の文は、呼び出し・代入・更新・プロパティ代入・式のどれかになる', () => {
+  const src = 'function f(o, xs, i) { run(); o.m(); x = 1; x += g(); o.p = 2; o[k] = 3; i++; ++i; [a, b] = h(); delete o.x; o.n++; a && b(); }';
+  const { flow } = flowOf(src, 'f');
+  assert.ok(!kinds(flow).includes('stmt'));
+  assert.deepEqual(kinds(flow), ['start', 'func', 'method', 'assign', 'func', 'assign', 'setprop', 'setprop', 'update', 'update', 'func', 'assign', 'expr', 'update', 'expr', 'end']);
+  const byLabel = (l) => flow.nodes.find((n) => n.label === l);
+  assert.equal(byLabel('x += g();').op, '+=');
+  assert.equal(byLabel('o.p = 2;').title, 'p');
+  assert.deepEqual(byLabel('o[k] = 3;').inputs.map((i) => i.role), ['対象', 'キー', '値']);
+  assert.equal(byLabel('i++;').op, '++');
+  assert.deepEqual(byLabel('[a, b] = h();').outputs.map((o) => o.binding && o.name), []);
+});
+
+test('代入は、対象（変数）と値の入力を持ち、新しい定義を出力する。値の呼び出しは、先に実行される', () => {
+  const { flow } = flowOf('function f(x) { x += g(x); }', 'f');
+  assert.deepEqual(kinds(flow), ['start', 'func', 'assign', 'end']);
+  const assign = flow.nodes[2];
+  assert.deepEqual(assign.inputs.map((i) => `${i.role}:${i.text}`), ['対象:x', '値:‹g›']);
+  assert.deepEqual(assign.inputs[0].variable, { name: 'x', binding: assign.inputs[0].variable.binding });
+  assert.deepEqual(assign.inputs[0].reads.map((r) => r.name), ['x']);
+  assert.deepEqual(assign.outputs.map((o) => o.name), ['x']);
+  assert.deepEqual(valueWires(flow), ['g(x)->x += g(x);']);
+});
+
+test('実行されないことがある呼び出し（&& || ?? ?: ?.）は、取り出さず、式の中に残す', () => {
+  for (const expr of ['a && f()', 'a || f()', 'a ?? f()', 'c ? f() : g()', 'o?.f()', 'a?.b.c(d())', '(a, b) && f()']) {
+    const { flow } = flowOf(`function f(a, c, o) { const v = ${expr}; }`, 'f');
+    assert.deepEqual(kinds(flow), ['start', 'declare', 'end'], expr);
+    assert.ok(flow.nodes[1].calls.length >= 1, expr);
+  }
+  // 条件付きの左側と、常に実行される部分は、取り出す
+  const { flow } = flowOf('function f(a) { const v = g() && h(); const w = c(a ? 1 : 2) + k(); }', 'f');
+  assert.deepEqual(kinds(flow), ['start', 'func', 'declare', 'func', 'func', 'declare', 'end']);
+  assert.deepEqual(flow.nodes.filter((n) => n.kind === 'func').map((n) => n.title), ['g', 'c', 'k']);
+  assert.equal(flow.nodes[2].inputs[0].text, '‹g› && h()');
+});
+
+test('入れ子の関数の中の呼び出しは、取り出さない（その関数の中で扱う）', () => {
+  const { flow } = flowOf('function f(xs) { xs.forEach((y) => { use(y); }); }', 'f');
+  assert.deepEqual(flow.nodes.slice(1, 2).map((n) => n.kind), ['method']);
+  assert.ok(!flow.nodes.some((n) => n.title === 'use'));
+  assert.equal(flow.nodes[1].nested.length, 1);
+});
+
+test('await は、呼び出しのノードに付ける。await する式が呼び出しでなければ、式のノード', () => {
+  const { flow } = flowOf('async function f(p) { await g(); const x = await h(p); await p; }', 'f');
+  assert.deepEqual(kinds(flow), ['start', 'func', 'func', 'declare', 'expr', 'end']);
+  assert.equal(flow.nodes[1].awaited, true);
+  assert.equal(flow.nodes[2].awaited, true);
+  assert.equal(flow.nodes[3].inputs[0].text, '‹h›');
+  assert.equal(flow.nodes[4].awaited, undefined);
+});
+
+test('ループの条件の呼び出しは、毎回実行されるよう、ループの先頭の前に置き、戻りの矢印の行き先にする', () => {
+  const { flow } = flowOf('function f() { while (more()) { work(); } }', 'f');
+  assert.deepEqual(flow.nodes.slice(1, 4).map((n) => n.label), ['more()', 'while (more())', 'work();']);
+  has(flow, '開始->more()[next]');
+  has(flow, 'more()->while (more())[next]');
+  has(flow, 'work();->more()[loop]');
+  hasNot(flow, 'work();->while (more())[loop]');
+  checkInvariants(flow);
+});
+
+test('for 文は、初期化は 1 回、条件は毎回、更新は本体のあとのノードになる', () => {
+  const { flow } = flowOf('function f() { for (let i = 0; ok(i); step(i)) { body(); } }', 'f');
+  assert.deepEqual(flow.nodes.slice(1, 6).map((n) => n.label), ['let i = 0', 'ok(i)', 'for (let i = 0; ok(i); step(i))', 'body();', 'step(i)']);
+  has(flow, 'let i = 0->ok(i)[next]');
+  has(flow, 'step(i)->ok(i)[loop]');
+  has(flow, 'for (let i = 0; ok(i); step(i))->終了[false:終わる]');
+  assert.deepEqual(flow.nodes[3].inputs.map((i) => i.text), ['‹ok›']);
+  checkInvariants(flow);
+});
+
+test('continue は、for 文の更新のノードに進む', () => {
+  const { flow } = flowOf('function f(n) { for (let i = 0; i < n; i++) { if (i) continue; use(i); } }', 'f');
+  has(flow, 'continue;->i++[next]');
+  has(flow, 'i++->for (let i = 0; i < n; i++)[loop]');
+  checkInvariants(flow);
+});
+
+test('if・switch・return・throw の式の中の呼び出しも、先に実行するノードに取り出す', () => {
+  const { flow } = flowOf('function f(x) { switch (g(x)) { case h(): return k(); default: throw m(); } }', 'f');
+  assert.deepEqual(flow.nodes.slice(1, 10).map((n) => n.label), ['g(x)', 'switch (g(x))', 'h()', 'case h():', 'k()', 'return k();', 'default:', 'm()', 'throw m();']);
+  has(flow, 'g(x)->switch (g(x))[next]');
+  has(flow, 'switch (g(x))->h()[next]');
+  has(flow, 'h()->case h():[next]');
+  has(flow, 'k()->return k();[next]');
+  checkInvariants(flow);
+});
+
+test('クラス・import・関数宣言は、専用の種類のノードになる', () => {
+  const src = "import a from 'x';\nclass K extends a {}\nfunction g() {}\nuse(a);";
+  const r = analyze(src, parse);
+  const top = r.nodes.find((n) => n.name === '(top-level)');
+  const flow = buildFlow(src, parse, top.range, { program: true });
+  assert.deepEqual(kinds(flow), ['start', 'import', 'class', 'nested', 'func', 'end']);
+  assert.deepEqual(flow.nodes.slice(1, 4).map((n) => n.title), ["'x'", 'K', 'g']);
+  checkInvariants(flow);
+});
+
+test('ノードは、その位置でスコープに入っている変数の一覧（プルダウンの候補）を持つ', () => {
+  const { flow } = flowOf('function f(a) { let x = 1; { let x = 2; let y = 3; use(x); } use(x); }', 'f');
+  const names = (n) => flow.scopes[n.scope].map((id) => flow.bindings[id].name);
+  const uses = flow.nodes.filter((n) => n.title === 'use');
+  assert.deepEqual(names(uses[0]), ['x', 'y', 'a']);
+  assert.deepEqual(names(uses[1]), ['a', 'x']);
+  // 内側の x は、外側の x を隠す（候補は 1 つ）
+  assert.equal(flow.bindings[flow.scopes[uses[0].scope][0]].kind, 'let');
+  assert.ok(Object.values(flow.bindings).every((b) => ['param', 'var', 'let', 'const', 'catch'].includes(b.kind)));
+});
+
+test('ランダムな構文でも、スコープの一覧は、全てのノードが参照し、束縛の表に存在する', () => {
+  fc.assert(fc.property(program, ({ src }) => {
+    const { flow } = flowOf(src, 'f');
+    for (const n of flow.nodes) {
+      assert.ok(flow.scopes[n.scope], src);
+      for (const id of flow.scopes[n.scope]) assert.ok(flow.bindings[id], src);
+    }
+  }), { numRuns: 100 });
+});
+
+test('取り出した操作のノードは、必ず結果を、どこかの入力スロットに配線される（式の中の呼び出しの場合）', () => {
+  fc.assert(fc.property(fc.array(fc.constantFrom('a', 'b', 'c'), { minLength: 1, maxLength: 5 }), (names) => {
+    // 入れ子の呼び出し a(b(c(...)))
+    const expr = names.reduceRight((inner, n) => `${n}(${inner})`, 'x');
+    const { flow } = flowOf(`function f(x) { y = ${expr}; }`, 'f');
+    const ops = flow.nodes.filter((n) => n.kind === 'func');
+    assert.equal(ops.length, names.length);
+    const wired = new Set(flow.dataWires.filter((w) => w.kind === 'value').map((w) => w.from.node));
+    assert.equal(wired.size, names.length);
+    assert.deepEqual(ops.map((n) => n.title), [...names].reverse());
+    checkInvariants(flow);
+  }), { numRuns: 60 });
 });

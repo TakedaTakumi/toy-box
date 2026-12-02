@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fc from 'fast-check';
 import { parse as babelParse } from '@babel/parser';
 import { analyze, PARSER_OPTIONS } from '../public/tools/call-graph-viewer/analyze.js';
-import { buildFlow, MAX_PIN_CALLS } from '../public/tools/call-graph-viewer/flow.js';
+import { buildFlow } from '../public/tools/call-graph-viewer/flow.js';
 import { buildDataflow, MAX_DATA_WIRES, MAX_DATAFLOW_PASSES } from '../public/tools/call-graph-viewer/dataflow.js';
 import { Scope, createBinder, patternIdentifiers, hoistDeclarations, declareLexicals, scan, MAX_SCAN_DEPTH } from '../public/tools/call-graph-viewer/bindings.js';
 
@@ -22,13 +22,14 @@ function wires(flow) {
   const outName = (n, pin) => (n.outputs.find((o) => o.id === pin) || {}).name;
   const inName = (n, pin) => {
     const s = n.inputs.find((i) => i.id === pin);
-    return s ? `${s.role}${s.group ? ':' + s.text : ''}` : pin;
+    return s ? `${s.role}${s.role === '引数' || s.role === '対象' ? ':' + s.text : ''}` : pin;
   };
   return flow.dataWires
+    .filter((w) => w.kind !== 'value')
     .map((w) => `${w.name}: ${node.get(w.from.node).label}.${outName(node.get(w.from.node), w.from.pin)} -> ${node.get(w.to.node).label}.${inName(node.get(w.to.node), w.to.pin)}`)
     .sort();
 }
-const dataOnly = (flow) => wires({ ...flow, dataWires: flow.dataWires.filter((w) => w.kind === 'data') });
+const dataOnly = (flow) => wires({ ...flow, dataWires: flow.dataWires.filter((w) => w.kind === 'read') });
 
 test('関数の引数は、開始ノードの出力になり、読む文につながる。戻り値は、終了ノードに集まる', () => {
   const flow = flowOf('function f(x, y) { return x + y; }');
@@ -62,21 +63,25 @@ test('ループで更新される変数は、ループの前後の定義と、�
   const flow = flowOf('function f(xs) { let s = 0; for (const v of xs) { s += v; } return s; }');
   assert.deepEqual(dataOnly(flow).filter((w) => w.startsWith('s:')), [
     's: let s = 0;.s -> return s;.値',
-    's: let s = 0;.s -> s += v;.式',
+    's: let s = 0;.s -> s += v;.対象:s',
     's: s += v;.s -> return s;.値',
-    's: s += v;.s -> s += v;.式',
+    's: s += v;.s -> s += v;.対象:s',
   ]);
-  assert.ok(dataOnly(flow).includes('v: for (const v of xs).v -> s += v;.式'));
+  assert.ok(dataOnly(flow).includes('v: for (const v of xs).v -> s += v;.値'));
   assert.ok(dataOnly(flow).includes('xs: 開始.xs -> for (const v of xs).反復対象'));
 });
 
-test('for 文のループ変数は、条件・更新・本体に届く。ループ自身の更新も届く', () => {
+test('for 文は、初期化・条件・更新が、別のノードになり、ループ変数は、初期化と更新の両方の定義が、条件と本体に届く', () => {
   const flow = flowOf('function f(n) { for (let i = 0; i < n; i++) { use(i); } }');
   const w = dataOnly(flow);
-  assert.ok(w.includes('i: for (let i = 0; i < n; i++).i -> for (let i = 0; i < n; i++).条件'));
-  assert.ok(w.includes('i: for (let i = 0; i < n; i++).i -> for (let i = 0; i < n; i++).更新'));
-  assert.ok(w.includes('i: for (let i = 0; i < n; i++).i -> use(i);.引数:i'));
-  assert.ok(w.includes('n: 開始.n -> for (let i = 0; i < n; i++).条件'));
+  const head = 'for (let i = 0; i < n; i++)';
+  assert.deepEqual(flow.nodes.map((x) => x.label), ['開始', 'let i = 0', head, 'use(i);', 'i++', '終了']);
+  assert.ok(w.includes(`i: let i = 0.i -> ${head}.条件`));
+  assert.ok(w.includes(`i: i++.i -> ${head}.条件`));
+  assert.ok(w.includes('i: let i = 0.i -> use(i);.引数:i'));
+  assert.ok(w.includes('i: i++.i -> use(i);.引数:i'));
+  assert.ok(w.includes('i: let i = 0.i -> i++.対象:i'));
+  assert.ok(w.includes(`n: 開始.n -> ${head}.条件`));
 });
 
 test('ブロックの中で宣言した同名の変数は、外側の変数を隠す', () => {
@@ -119,7 +124,7 @@ test('try の中の代入は、catch と finally に届く（例外は、途中�
 test('分割代入・レスト・デフォルト値の変数も、定義になる', () => {
   const flow = flowOf('function f({ a, b: [c] }, ...rest) { const { p, q = a } = obj; const [m, ...n] = rest; }');
   assert.deepEqual(flow.nodes[0].outputs.map((o) => o.name), ['a', 'c', 'rest']);
-  const decls = flow.nodes.filter((n) => n.kind === 'stmt');
+  const decls = flow.nodes.filter((n) => n.kind === 'declare');
   assert.deepEqual(decls[0].outputs.map((o) => o.name), ['p', 'q']);
   assert.deepEqual(decls[1].outputs.map((o) => o.name), ['m', 'n']);
   assert.ok(wires(flow).includes('a: 開始.a -> const { p, q = a } = obj;.初期値'));
@@ -133,7 +138,7 @@ test('外側の変数やグローバルの読み出しは、配線にならな�
 
 test('更新式（i++、+=）は、元の値を読み、新しい定義になる', () => {
   const flow = flowOf('function f() { let i = 0; i++; a(i); }');
-  assert.deepEqual(wires(flow), ['i: i++;.i -> a(i);.引数:i', 'i: let i = 0;.i -> i++;.式']);
+  assert.deepEqual(wires(flow), ['i: i++;.i -> a(i);.引数:i', 'i: let i = 0;.i -> i++;.対象:i']);
 });
 
 test('入れ子の関数宣言は、関数名を定義する。呼び出しの対象としての関数名は、配線にしない', () => {
@@ -183,20 +188,26 @@ test('トップレベルの変数も、流れを追える', () => {
   assert.deepEqual(wires(flow), ['a: const a = 1;.a -> use(a);.引数:a']);
 });
 
-test('呼び出しは、対象と引数ごとに、入力スロットを持つ。先頭の数件だけがピンを持つ', () => {
-  const flow = flowOf('function f(o, a, b) { o.run(a, b); }');
+test('メソッド実行は、対象と引数ごとに、入力スロットを持つ。識別子そのものの入力は、プルダウンになる', () => {
+  const flow = flowOf('function f(o, a, b) { o.run(a, b + 1); }');
   const n = flow.nodes[1];
-  assert.deepEqual(n.inputs.map((i) => `${i.role}:${i.text}`), ['対象:o', '引数:a', '引数:b']);
-  // 空の式のスロットは取り除かれるので、ID は連番とは限らない。呼び出しの入力は、スロットの ID で結ばれる
-  assert.deepEqual(n.calls[0].inputs, { target: n.inputs[0].id, args: [n.inputs[1].id, n.inputs[2].id] });
-  const many = flowOf(`function f(a) { x = ${Array.from({ length: MAX_PIN_CALLS + 2 }, (_, i) => `c${i}(a)`).join(' + ')}; }`);
-  const stmt = many.nodes[1];
-  assert.equal(stmt.calls.filter((c) => c.inputs).length, MAX_PIN_CALLS);
-  // ピンのない呼び出しの引数の読み出しは、文の式のスロットに入る
-  assert.ok(stmt.inputs.some((i) => i.role === '式' && i.reads.some((r) => r.name === 'a')));
+  assert.equal(n.kind, 'method');
+  assert.equal(n.title, 'run');
+  assert.deepEqual(n.inputs.map((i) => `${i.role}:${i.text}`), ['対象:o', '引数:a', '引数:b + 1']);
+  assert.deepEqual(n.inputs.map((i) => i.variable && i.variable.name), ['o', 'a', undefined]);
+  assert.deepEqual(n.inputs.map((i) => i.reads.map((r) => r.name)), [['o'], ['a'], ['b']]);
+  assert.deepEqual(n.outputs.map((o) => o.special), ['result']);
 });
 
-test('同じ文の中で、別々の入力スロットが同じ変数を読むと、スロットごとに配線が引かれる', () => {
+test('呼び出し以外の式（条件・代入の値など）に含まれる識別子は、式のテキストのまま、読み出しとして追う', () => {
+  const flow = flowOf('function f(x, limit) { if (x > limit) { a(); } }');
+  const cond = flow.nodes.find((n) => n.kind === 'branch');
+  assert.equal(cond.inputs[0].text, 'x > limit');
+  assert.equal(cond.inputs[0].variable, undefined);
+  assert.deepEqual(cond.inputs[0].reads.map((r) => r.name), ['x', 'limit']);
+});
+
+test('同じノードの、別々の入力スロットが同じ変数を読むと、スロットごとに配線が引かれる', () => {
   const flow = flowOf('function f(a) { g(a, a); }');
   assert.equal(wires(flow).length, 2);
 });
@@ -212,7 +223,7 @@ test('データの配線の端点は、必ずノードの入出力に存在し�
     const out = from.outputs.find((o) => o.id === w.from.pin);
     const slot = to.inputs.find((i) => i.id === w.to.pin);
     assert.ok(out && slot);
-    if (w.kind === 'data') {
+    if (w.kind === 'read') {
       assert.equal(slot.reads.find((r) => r.binding === out.binding).name, w.name);
       assert.equal(out.name, w.name);
     }
@@ -338,7 +349,7 @@ test('ランダムな代入・分岐・ループ・try でも、到達定義が�
   fc.assert(fc.property(program, (src) => {
     const flow = flowOf(src);
     assert.deepEqual(flow.warnings, [], src);
-    const actual = new Set(flow.dataWires.filter((w) => w.kind === 'data' && /^v\d$/.test(w.name)).map((w) => `${w.from.node}|${w.from.pin}>${w.to.node}|${w.to.pin}|${w.name}`));
+    const actual = new Set(flow.dataWires.filter((w) => w.kind === 'read' && /^v\d$/.test(w.name)).map((w) => `${w.from.node}|${w.from.pin}>${w.to.node}|${w.to.pin}|${w.name}`));
     assert.deepEqual([...actual].sort(), [...referenceWires(flow)].sort(), src);
   }), { numRuns: 300 });
 });
