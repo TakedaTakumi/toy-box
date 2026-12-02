@@ -2,7 +2,7 @@
 
 export const MAX_SOURCE_LENGTH = 500_000;
 export const MAX_NODES = 500;
-export const MAX_UNRESOLVED_PER_NODE = 20;
+export const MAX_EXTERNAL_NODES = 100;
 export const MAX_CALLEE_TEXT = 60;
 export const PARSER_OPTIONS = Object.freeze({
   sourceType: 'module',
@@ -239,7 +239,14 @@ export function analyze(source, parse, options = {}) {
   }
 
   const edgeMap = new Map();
-  const unresolvedByNode = new Map();
+  const addEdge = (from, to, line) => {
+    const k = from + '\0' + to;
+    const edge = edgeMap.get(k);
+    if (edge) edge.lines.push(line);
+    else edgeMap.set(k, { from, to, lines: [line] });
+  };
+
+  const unresolved = [];
   let unresolvedCalls = 0;
   let needsTopLevel = false;
   for (const call of rawCalls) {
@@ -253,31 +260,40 @@ export function analyze(source, parse, options = {}) {
       // コンストラクタを持たないクラスの new は、辿る先がないだけで未解決ではない
       if (call.newClass && knownClasses.has(call.newClass)) continue;
       unresolvedCalls++;
-      let u = unresolvedByNode.get(from);
-      if (!u) unresolvedByNode.set(from, (u = { texts: new Set(), count: 0 }));
-      u.count++;
-      if (u.texts.size < MAX_UNRESOLVED_PER_NODE) u.texts.add(call.text);
+      unresolved.push({ from, text: call.text, line: call.line });
       continue;
     }
     if (call.from === null) needsTopLevel = true;
-    for (const to of targets) {
-      const k = from + '\0' + to;
-      const edge = edgeMap.get(k);
-      if (edge) edge.lines.push(call.line);
-      else edgeMap.set(k, { from, to, lines: [call.line] });
-    }
+    for (const to of targets) addEdge(from, to, call.line);
   }
+
+  // 呼び出し先を特定できなかった呼び出しは、呼び出し式ごとの外部ノードにまとめる
+  const externals = new Map();
+  for (const u of unresolved) {
+    const e = externals.get(u.text);
+    if (e) e.count++;
+    else externals.set(u.text, { text: u.text, line: u.line, count: 1 });
+  }
+  const chosen = [...externals.values()].sort((a, b) => b.count - a.count).slice(0, MAX_EXTERNAL_NODES);
+  const chosenTexts = new Set(chosen.map((e) => e.text));
+  if (externals.size > chosen.length) {
+    warnings.push({ type: 'external-limit', message: `外部の呼び出しが多いため、呼び出し回数の多い ${chosen.length} 件だけ表示します（全 ${externals.size} 件）` });
+  }
+  const externalNodes = [];
+  for (const e of externals.values()) {
+    if (chosenTexts.has(e.text)) externalNodes.push({ id: 'ext:' + e.text, name: e.text, kind: 'external', line: e.line });
+  }
+  for (const u of unresolved) {
+    if (!chosenTexts.has(u.text)) continue;
+    if (u.from === TOP_LEVEL_ID) needsTopLevel = true;
+    addEdge(u.from, 'ext:' + u.text, u.line);
+  }
+
   if (needsTopLevel) kept.unshift({ id: TOP_LEVEL_ID, name: TOP_LEVEL_ID, kind: 'module', line: 1 });
 
-  for (const n of kept) {
-    const u = unresolvedByNode.get(n.id);
-    n.unresolved = u ? [...u.texts] : [];
-    n.unresolvedCount = u ? u.count : 0;
-  }
-
   if (unresolvedCalls > 0) {
-    warnings.push({ type: 'unresolved-calls', message: `呼び出し先を特定できなかった呼び出しが ${unresolvedCalls} 件あります（外部ライブラリ・動的呼び出しなど）` });
+    warnings.push({ type: 'unresolved-calls', message: `呼び出し先を特定できなかった呼び出しが ${unresolvedCalls} 件あります（外部ライブラリ・動的呼び出しなど）。点線のノードで表示します` });
   }
 
-  return { nodes: kept, edges: [...edgeMap.values()], warnings, stats: { unresolvedCalls } };
+  return { nodes: [...kept, ...externalNodes], edges: [...edgeMap.values()], warnings, stats: { unresolvedCalls } };
 }
