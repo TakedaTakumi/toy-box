@@ -1,0 +1,331 @@
+// 関数（または (top-level)）の本体から、文を 1 ノードとする制御フローを作る。DOM にもパーサにも依存しない
+import { childNodes, calleeText } from './ast-util.js';
+import { normalizeLineBreaks } from './normalize.js';
+import { MAX_SOURCE_LENGTH } from './analyze.js';
+
+export const MAX_FLOW_NODES = 300;
+export const MAX_FLOW_DEPTH = 200;
+export const MAX_FLOW_CALLS = 8;
+export const MAX_FLOW_LABEL = 60;
+
+const FUNCTION_TYPES = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression', 'ClassMethod', 'ClassPrivateMethod', 'ObjectMethod']);
+const CALL_TYPES = new Set(['CallExpression', 'OptionalCallExpression', 'NewExpression']);
+const LOOP_TYPES = new Set(['ForStatement', 'WhileStatement', 'DoWhileStatement', 'ForInStatement', 'ForOfStatement']);
+
+const emptyFlow = (warnings, title = '') => ({ title, nodes: [], edges: [], warnings });
+
+// トップレベルは、関数がソース全体を占める場合と範囲が一致するので、範囲ではなく program の指定で選ぶ
+function findTarget(file, start, end, wantProgram) {
+  const program = file.program;
+  if (wantProgram) return program;
+  const stack = [program];
+  while (stack.length) {
+    const n = stack.pop();
+    if (FUNCTION_TYPES.has(n.type) && n.start === start && n.end === end) return n;
+    for (const c of childNodes(n)) stack.push(c);
+  }
+  return null;
+}
+
+const isRange = (r) => Array.isArray(r) && r.length === 2 && Number.isInteger(r[0]) && Number.isInteger(r[1]) && r[0] >= 0 && r[1] > r[0];
+
+// parse: (source: string) => Babel の File ノード。range: [start, end]（analyze の結果のノードが持つ範囲）
+// options.program が true のときは、range に関わらず、トップレベル（Program）の制御フローを作る
+export function buildFlow(source, parse, range, options = {}) {
+  if (typeof source !== 'string') return emptyFlow([{ type: 'invalid-input', message: 'ソースは文字列で指定してください' }]);
+  if (typeof parse !== 'function') return emptyFlow([{ type: 'invalid-input', message: 'パーサが指定されていません' }]);
+  if (!isRange(range)) return emptyFlow([{ type: 'invalid-input', message: '関数の範囲が不正です' }]);
+  if (source.length > MAX_SOURCE_LENGTH) return emptyFlow([{ type: 'source-too-large', message: `ソースが大きすぎます（上限 ${MAX_SOURCE_LENGTH} 文字）` }]);
+  const opts = options && typeof options === 'object' ? options : {};
+  const maxNodes = Number.isInteger(opts.maxNodes) && opts.maxNodes > 0 ? opts.maxNodes : MAX_FLOW_NODES;
+
+  const src = normalizeLineBreaks(source);
+  let file;
+  try {
+    file = parse(src);
+  } catch (e) {
+    return emptyFlow([{ type: 'parse-error', message: String((e && e.message) || e), line: e && e.loc ? e.loc.line : undefined }]);
+  }
+  if (!file || !file.program) return emptyFlow([{ type: 'parse-error', message: 'パーサの結果が不正です' }]);
+
+  const target = findTarget(file, range[0], range[1], opts.program === true);
+  if (!target) return emptyFlow([{ type: 'not-found', message: '指定された関数がソースに見つかりません（ソースを編集した場合は、再解析してください）' }]);
+
+  const warnings = [];
+  const nodes = [];
+  const edges = [];
+  const exits = [];
+  const frames = [];
+  let truncated = false;
+  let depthExceeded = false;
+
+  const slice = (n) => (n && Number.isInteger(n.start) && Number.isInteger(n.end) ? src.slice(n.start, n.end) : '');
+  const clip = (text) => {
+    const t = text.replace(/\s+/g, ' ').trim();
+    return t.length > MAX_FLOW_LABEL ? t.slice(0, MAX_FLOW_LABEL) + '…' : t;
+  };
+  const lineOf = (n) => (n && n.loc ? n.loc.start.line : 1);
+  const endLineOf = (n) => (n && n.loc ? n.loc.end.line : 1);
+
+  // 文の中の呼び出しと、入れ子の関数（中には入らず、1 つのノードとして残す）を、ソース順に集める
+  const scan = (roots) => {
+    const calls = [];
+    const nested = [];
+    const stack = [];
+    for (let i = roots.length - 1; i >= 0; i--) if (roots[i]) stack.push(roots[i]);
+    while (stack.length) {
+      const n = stack.pop();
+      if (FUNCTION_TYPES.has(n.type)) {
+        const name = n.id && n.id.name ? n.id.name : n.key && n.key.name ? n.key.name : null;
+        if (Number.isInteger(n.start) && Number.isInteger(n.end)) nested.push({ label: name ? `ƒ ${name}` : `ƒ (${lineOf(n)}行目)`, range: [n.start, n.end], line: lineOf(n) });
+        continue;
+      }
+      if (CALL_TYPES.has(n.type)) {
+        const offset = n.callee && Number.isInteger(n.callee.start) ? n.callee.start : n.start;
+        calls.push({ text: calleeText(src, n).display, offset });
+      }
+      const kids = [...childNodes(n)];
+      for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]);
+    }
+    calls.sort((a, b) => a.offset - b.offset);
+    return { calls, nested };
+  };
+
+  // preds: まだ行き先のない矢印（{ from, kind, label }）。新しいノードに接続する
+  const addNode = (kind, label, astNode, info, preds, force = false) => {
+    if (!force && nodes.length >= maxNodes) {
+      truncated = true;
+      return null;
+    }
+    const id = 'f' + nodes.length;
+    nodes.push({
+      id,
+      kind,
+      label,
+      line: lineOf(astNode),
+      endLine: endLineOf(astNode),
+      calls: info.calls.slice(0, MAX_FLOW_CALLS),
+      callsMore: Math.max(0, info.calls.length - MAX_FLOW_CALLS),
+      nested: info.nested.slice(0, MAX_FLOW_CALLS),
+      nestedMore: Math.max(0, info.nested.length - MAX_FLOW_CALLS),
+      unreachable: false,
+    });
+    for (const p of preds) edges.push({ from: p.from, to: id, kind: p.kind || 'next', ...(p.label ? { label: p.label } : {}) });
+    return nodes[nodes.length - 1];
+  };
+  const noInfo = { calls: [], nested: [] };
+  const link = (from, to, kind, label) => edges.push({ from, to, kind, ...(label ? { label } : {}) });
+
+  const findFrame = (label, forContinue) => {
+    for (let i = frames.length - 1; i >= 0; i--) {
+      const f = frames[i];
+      if (label) {
+        if (f.labels.includes(label) && (!forContinue || f.kind === 'loop')) return f;
+      } else if (forContinue ? f.kind === 'loop' : f.kind === 'loop' || f.kind === 'switch') {
+        return f;
+      }
+    }
+    return null;
+  };
+  const findTryFrame = () => {
+    for (let i = frames.length - 1; i >= 0; i--) if (frames[i].kind === 'try') return frames[i];
+    return null;
+  };
+
+  const seq = (list, preds, depth) => {
+    let cur = preds;
+    for (const s of list) cur = stmt(s, cur, depth);
+    return cur;
+  };
+
+  const simple = (node, preds, label = clip(slice(node))) => {
+    const n = addNode(node.type === 'FunctionDeclaration' ? 'nested' : 'stmt', label, node, node.type === 'FunctionDeclaration' ? { calls: [], nested: scan([node]).nested } : scan([node]), preds);
+    return n ? [{ from: n.id }] : preds;
+  };
+
+  const loopExit = (h, frame) => [{ from: h.id, kind: 'false', label: '終わる' }, ...frame.breaks];
+
+  const stmt = (node, preds, depth, labels = []) => {
+    if (!node) return preds;
+    if (depth > MAX_FLOW_DEPTH) {
+      depthExceeded = true;
+      return preds;
+    }
+    switch (node.type) {
+      case 'BlockStatement':
+        return seq(node.body, preds, depth + 1);
+      case 'EmptyStatement':
+      case 'TSInterfaceDeclaration':
+      case 'TSTypeAliasDeclaration':
+      case 'TSDeclareFunction':
+        return preds;
+      case 'LabeledStatement': {
+        const body = node.body;
+        if (LOOP_TYPES.has(body.type) || body.type === 'SwitchStatement') return stmt(body, preds, depth + 1, [...labels, node.label.name]);
+        const frame = { kind: 'label', labels: [...labels, node.label.name], breaks: [], continues: [] };
+        frames.push(frame);
+        const out = stmt(body, preds, depth + 1);
+        frames.pop();
+        return [...out, ...frame.breaks];
+      }
+      case 'ExportNamedDeclaration':
+      case 'ExportDefaultDeclaration':
+        return node.declaration && (FUNCTION_TYPES.has(node.declaration.type) || node.declaration.type === 'ClassDeclaration' || node.declaration.type === 'VariableDeclaration')
+          ? stmt(node.declaration, preds, depth + 1)
+          : simple(node, preds);
+      case 'IfStatement': {
+        const c = addNode('branch', clip(src.slice(node.start, node.consequent.start)), node, scan([node.test]), preds);
+        if (!c) return preds;
+        const yes = stmt(node.consequent, [{ from: c.id, kind: 'true', label: 'はい' }], depth + 1);
+        const no = node.alternate ? stmt(node.alternate, [{ from: c.id, kind: 'false', label: 'いいえ' }], depth + 1) : [{ from: c.id, kind: 'false', label: 'いいえ' }];
+        return [...yes, ...no];
+      }
+      case 'ForStatement':
+      case 'WhileStatement':
+      case 'ForInStatement':
+      case 'ForOfStatement': {
+        const header = node.type === 'ForStatement' ? [node.init, node.test, node.update] : node.type === 'WhileStatement' ? [node.test] : [node.left, node.right];
+        const h = addNode('loop', clip(src.slice(node.start, node.body.start)), node, scan(header), preds);
+        if (!h) return preds;
+        const frame = { kind: 'loop', labels, breaks: [], continues: [] };
+        frames.push(frame);
+        const body = stmt(node.body, [{ from: h.id, kind: 'true', label: 'くり返す' }], depth + 1);
+        frames.pop();
+        for (const p of [...body, ...frame.continues]) link(p.from, h.id, 'loop', p.label);
+        return loopExit(h, frame);
+      }
+      case 'DoWhileStatement': {
+        const frame = { kind: 'loop', labels, breaks: [], continues: [] };
+        frames.push(frame);
+        const before = nodes.length;
+        const body = stmt(node.body, preds, depth + 1);
+        frames.pop();
+        const firstId = nodes.length > before ? nodes[before].id : null;
+        const c = addNode('loop', clip(`while (${slice(node.test)})`), node.test, scan([node.test]), [...body, ...frame.continues]);
+        if (!c) return [...body, ...frame.breaks];
+        link(c.id, firstId === null ? c.id : firstId, 'loop', 'くり返す');
+        return loopExit(c, frame);
+      }
+      case 'BreakStatement':
+      case 'ContinueStatement': {
+        const n = addNode('jump', clip(slice(node)), node, noInfo, preds);
+        if (!n) return preds;
+        const isContinue = node.type === 'ContinueStatement';
+        const f = findFrame(node.label ? node.label.name : null, isContinue);
+        if (f) (isContinue ? f.continues : f.breaks).push({ from: n.id });
+        else exits.push({ from: n.id });
+        return [];
+      }
+      case 'ReturnStatement': {
+        const n = addNode('jump', clip(slice(node)), node, scan([node.argument]), preds);
+        if (!n) return preds;
+        exits.push({ from: n.id });
+        return [];
+      }
+      case 'ThrowStatement': {
+        const n = addNode('jump', clip(slice(node)), node, scan([node.argument]), preds);
+        if (!n) return preds;
+        const t = findTryFrame();
+        if (t) t.throws.push({ from: n.id, kind: 'exception', label: '例外' });
+        else exits.push({ from: n.id, kind: 'exception', label: '例外' });
+        return [];
+      }
+      case 'TryStatement': {
+        const t = addNode('try', 'try', node, noInfo, preds);
+        if (!t) return preds;
+        const frame = { kind: 'try', labels: [], throws: [] };
+        frames.push(frame);
+        const block = stmt(node.block, [{ from: t.id }], depth + 1);
+        frames.pop();
+        let after = block;
+        if (node.handler) {
+          const param = node.handler.param ? `catch (${clip(slice(node.handler.param))})` : 'catch';
+          const hc = addNode('catch', param, node.handler, noInfo, [{ from: t.id, kind: 'exception', label: '例外' }, ...frame.throws]);
+          if (hc) after = [...block, ...stmt(node.handler.body, [{ from: hc.id }], depth + 1)];
+        }
+        if (node.finalizer) {
+          const fin = addNode('finally', 'finally', node.finalizer, noInfo, [...after, ...(node.handler ? [] : frame.throws)]);
+          if (fin) after = stmt(node.finalizer, [{ from: fin.id }], depth + 1);
+        }
+        return after;
+      }
+      case 'SwitchStatement': {
+        const s = addNode('branch', clip(`switch (${slice(node.discriminant)})`), node, scan([node.discriminant]), preds);
+        if (!s) return preds;
+        const frame = { kind: 'switch', labels, breaks: [], continues: [] };
+        frames.push(frame);
+        let prev = [];
+        let hasDefault = false;
+        for (const c of node.cases) {
+          const fall = prev.map((p) => ({ ...p, kind: p.kind || 'fallthrough', label: p.label || 'つづく' }));
+          const cn = addNode('case', c.test ? clip(`case ${slice(c.test)}:`) : 'default:', c, c.test ? scan([c.test]) : noInfo, [{ from: s.id }, ...fall]);
+          if (!cn) break;
+          if (!c.test) hasDefault = true;
+          prev = seq(c.consequent, [{ from: cn.id }], depth + 1);
+        }
+        frames.pop();
+        const out = [...prev, ...frame.breaks];
+        if (!hasDefault) out.push({ from: s.id, kind: 'false', label: '該当なし' });
+        return out;
+      }
+      default:
+        return simple(node, preds);
+    }
+  };
+
+  let title;
+  try {
+    let stmts = [];
+    let exprBody = null;
+    if (target.type === 'Program') {
+      title = '(top-level)';
+      stmts = target.body;
+    } else {
+      title = target.body && Number.isInteger(target.body.start) ? clip(src.slice(target.start, target.body.start)) : clip(slice(target));
+      if (target.body && target.body.type === 'BlockStatement') stmts = target.body.body;
+      else exprBody = target.body || null;
+    }
+
+    const start = addNode('start', '開始', target, noInfo, [], true);
+    let preds = [{ from: start.id }];
+    if (exprBody) {
+      const n = addNode('jump', clip(`return ${slice(exprBody)}`), exprBody, scan([exprBody]), preds);
+      if (n) {
+        exits.push({ from: n.id });
+        preds = [];
+      }
+    } else {
+      preds = seq(stmts, preds, 0);
+    }
+    const end = addNode('end', '終了', { loc: target.loc ? { start: target.loc.end, end: target.loc.end } : null }, noInfo, [...preds, ...exits], true);
+    end.line = endLineOf(target);
+  } catch (e) {
+    warnings.push({ type: 'flow-error', message: `制御フローの作成を途中で打ち切りました: ${String((e && e.message) || e)}` });
+  }
+
+  for (const err of file.errors || []) {
+    warnings.push({ type: 'parse-error', message: String(err.message || err), line: err.loc ? err.loc.line : undefined });
+  }
+  if (truncated) warnings.push({ type: 'flow-node-limit', message: `文が多いため、先頭の ${maxNodes} 件だけ表示します` });
+  if (depthExceeded) warnings.push({ type: 'flow-depth-limit', message: `深くネストした部分（深さ ${MAX_FLOW_DEPTH} 超）は表示しません` });
+
+  // 入口から辿れない文（return や throw の後ろなど）に印を付ける
+  const out = new Map();
+  for (const e of edges) {
+    if (!out.has(e.from)) out.set(e.from, []);
+    out.get(e.from).push(e.to);
+  }
+  const reached = new Set(nodes.length ? [nodes[0].id] : []);
+  const queue = nodes.length ? [nodes[0].id] : [];
+  while (queue.length) {
+    for (const to of out.get(queue.pop()) || []) {
+      if (!reached.has(to)) {
+        reached.add(to);
+        queue.push(to);
+      }
+    }
+  }
+  for (const n of nodes) n.unreachable = !reached.has(n.id);
+
+  return { title: title || '', nodes, edges, warnings };
+}
