@@ -35,12 +35,19 @@ export function wrapText(text, width, maxLines) {
 
 const round = (n) => Math.round(n * 10) / 10;
 
-// 出口のピンから入口のピンへの、滑らかな曲線。後ろ向きの配線は、大きく回り込む
-export function wirePath(x1, y1, x2, y2) {
-  if (![x1, y1, x2, y2].every(finite)) return '';
-  const dx = x2 >= x1 + 20 ? Math.max(40, (x2 - x1) / 2) : 60 + Math.abs(y2 - y1) / 4;
-  return `M ${round(x1)} ${round(y1)} C ${round(x1 + dx)} ${round(y1)}, ${round(x2 - dx)} ${round(y2)}, ${round(x2)} ${round(y2)}`;
+// 出口のピンから入口のピンへの、滑らかな曲線（3 次ベジェ）。後ろ向きの配線は、ノードの下へ回り込む
+// d は SVG のパス、points は制御点（曲線は、制御点の凸包の中に収まる）
+export function wireCurve(x1, y1, x2, y2) {
+  if (![x1, y1, x2, y2].every(finite)) return { d: '', points: [] };
+  const back = x2 < x1 + 20;
+  const dx = back ? 70 + Math.abs(x1 - x2) / 6 : Math.max(40, (x2 - x1) / 2);
+  const dy = back ? 90 + Math.abs(y2 - y1) / 2 : 0;
+  const points = [[x1, y1], [x1 + dx, y1 + dy], [x2 - dx, y2 + dy], [x2, y2]].map(([x, y]) => [round(x), round(y)]);
+  const [p0, p1, p2, p3] = points;
+  return { d: `M ${p0[0]} ${p0[1]} C ${p1[0]} ${p1[1]}, ${p2[0]} ${p2[1]}, ${p3[0]} ${p3[1]}`, points };
 }
+
+export const wirePath = (x1, y1, x2, y2) => wireCurve(x1, y1, x2, y2).d;
 
 function headerOf(node) {
   const label = str(node.label);
@@ -126,7 +133,7 @@ export function gridLayout(items) {
 }
 
 // dagre（0.8.x）で、左から右へ流れる配置を求める layoutFn を作る
-export function makeDagreLayout(dagre, { nodeSep = 24, rankSep = 90 } = {}) {
+export function makeDagreLayout(dagre, { nodeSep = 24, rankSep = 70 } = {}) {
   return (items, links) => {
     const g = new dagre.graphlib.Graph();
     g.setGraph({ rankdir: 'LR', nodesep: nodeSep, ranksep: rankSep, marginx: 0, marginy: 0 });
@@ -215,14 +222,16 @@ export function layoutNodes(flow, layoutFn) {
     const key = `${str(e.kind) || 'next'}|${str(e.label)}`;
     const out = from.outPins.find((p) => p.id === `${from.id}:out:${key}`);
     if (!out || !to.inPin) return;
-    wires.push({ id: `w${i}`, from: from.id, to: to.id, fromPin: out.id, toPin: to.inPin.id, kind: str(e.kind) || 'next', d: wirePath(out.x, out.y, to.inPin.x, to.inPin.y) });
+    const curve = wireCurve(out.x, out.y, to.inPin.x, to.inPin.y);
+    wires.push({ id: `w${i}`, from: from.id, to: to.id, fromPin: out.id, toPin: to.inPin.id, kind: str(e.kind) || 'next', d: curve.d, points: curve.points });
   });
 
   const list = [...placed.values()];
   if (list.length === 0) return { ...empty, wires };
-  const minX = Math.min(...list.map((n) => n.x));
-  const minY = Math.min(...list.map((n) => n.y));
-  const maxX = Math.max(...list.map((n) => n.x + n.width));
-  const maxY = Math.max(...list.map((n) => n.y + n.height));
+  const wirePoints = wires.flatMap((w) => w.points);
+  const minX = Math.min(...list.map((n) => n.x), ...wirePoints.map((p) => p[0]));
+  const minY = Math.min(...list.map((n) => n.y), ...wirePoints.map((p) => p[1]));
+  const maxX = Math.max(...list.map((n) => n.x + n.width), ...wirePoints.map((p) => p[0]));
+  const maxY = Math.max(...list.map((n) => n.y + n.height), ...wirePoints.map((p) => p[1]));
   return { nodes: list, wires, bounds: { x: minX, y: minY, width: maxX - minX, height: maxY - minY }, warnings };
 }

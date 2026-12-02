@@ -6,7 +6,7 @@ import { parse as babelParse } from '@babel/parser';
 import { analyze, PARSER_OPTIONS } from '../public/tools/call-graph-viewer/analyze.js';
 import { buildFlow, MAX_FLOW_ARGS } from '../public/tools/call-graph-viewer/flow.js';
 import {
-  layoutNodes, wrapText, wirePath, gridLayout, makeDagreLayout,
+  layoutNodes, wrapText, wirePath, wireCurve, gridLayout, makeDagreLayout,
   MIN_W, MAX_W, HEADER_H, MAX_BODY_LINES, BODY_WRAP, MAX_CALL_ROWS, MAX_ARG_ROWS,
 } from '../public/tools/call-graph-viewer/node-layout.js';
 import { program } from './flow-arbitraries.mjs';
@@ -49,6 +49,8 @@ function checkModel(model) {
   }
   const b = model.bounds;
   for (const n of model.nodes) assert.ok(n.x >= b.x - 1e-6 && n.y >= b.y - 1e-6 && n.x + n.width <= b.x + b.width + 1e-6 && n.y + n.height <= b.y + b.height + 1e-6);
+  // 配線の制御点も、境界に収まる（曲線は制御点の凸包の中に収まるので、配線が見切れない）
+  for (const w of model.wires) for (const [x, y] of w.points) assert.ok(x >= b.x - 1e-6 && y >= b.y - 1e-6 && x <= b.x + b.width + 1e-6 && y <= b.y + b.height + 1e-6);
 }
 const overlaps = (a, b) => a.x < b.x + b.width - 0.5 && b.x < a.x + a.width - 0.5 && a.y < b.y + b.height - 0.5 && b.y < a.y + a.height - 0.5;
 function checkNoOverlap(model) {
@@ -76,7 +78,13 @@ test('wirePath は、前向きにも後ろ向きにも、有限の座標の曲�
   assert.equal(wirePath(0, 0, 100, 50), 'M 0 0 C 50 0, 50 50, 100 50');
   const back = wirePath(100, 0, 0, 50);
   assert.ok(back.startsWith('M 100 0 C ') && back.endsWith(', 0 50'));
-  for (const bad of [NaN, Infinity, undefined, null, '1']) assert.equal(wirePath(bad, 0, 1, 1), '');
+  // 後ろ向きの配線は、始点と終点の下へ回り込む
+  assert.ok(wireCurve(100, 0, 0, 50).points.slice(1, 3).every(([, y]) => y > 50));
+  assert.ok(wireCurve(0, 0, 200, 50).points.slice(1, 3).every(([, y]) => y === 0 || y === 50));
+  for (const bad of [NaN, Infinity, undefined, null, '1']) {
+    assert.equal(wirePath(bad, 0, 1, 1), '');
+    assert.deepEqual(wireCurve(bad, 0, 1, 1), { d: '', points: [] });
+  }
   fc.assert(fc.property(fc.double({ min: -1e4, max: 1e4, noNaN: true }), fc.double({ min: -1e4, max: 1e4, noNaN: true }), fc.double({ min: -1e4, max: 1e4, noNaN: true }), fc.double({ min: -1e4, max: 1e4, noNaN: true }), (a, b, c, d) => {
     assert.ok(!/NaN|Infinity/.test(wirePath(a, b, c, d)));
   }), { numRuns: 200 });
