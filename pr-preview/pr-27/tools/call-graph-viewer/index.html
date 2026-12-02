@@ -22,6 +22,7 @@
   --node-module-line: #5b6b82;
   --node-ext: #f4f5f7;
   --nv-head-ink: #ffffff;
+  --data: #2b6fe0;
   --flow-branch: #6d4ad8;
   --flow-branch-bg: #efeafd;
   --node-ext-line: #8593a8;
@@ -52,6 +53,7 @@
     --node-module-line: #9aabc2;
     --node-ext: #1d283a;
     --nv-head-ink: #0f1722;
+    --data: #6aa8ff;
     --flow-branch: #b69cff;
     --flow-branch-bg: #2a2150;
     --node-ext-line: #7b8ca5;
@@ -109,12 +111,16 @@ body[data-view="flow"] .crumbs { display: flex; }
 .nv-arg { fill: var(--muted); }
 .nv-more, .nv-nested { fill: var(--muted); font-style: italic; }
 .nv-pin.exec { fill: var(--ink); stroke: var(--surface); stroke-width: 1; }
-.nv-pin.data { fill: var(--node-line); stroke: var(--surface); stroke-width: 1; }
-.nv-pin-label { fill: var(--muted); font-size: 11px; }
+.nv-pin.data { fill: var(--data); stroke: var(--surface); stroke-width: 1; }
+.nv-pin-label { fill: var(--muted); font-size: 11px; white-space: pre; }
+.nv-pin-label.out { fill: var(--ink); }
 .nv-wire { fill: none; stroke: var(--ink); stroke-opacity: 0.55; stroke-width: 1.8; }
 .wire-loop { stroke: var(--node-line); stroke-opacity: 0.85; }
 .wire-exception { stroke: var(--warn); stroke-opacity: 0.9; stroke-dasharray: 6 4; }
 .wire-fallthrough { stroke-dasharray: 3 4; }
+.wire-data { stroke: var(--data); stroke-opacity: 0.45; stroke-width: 1.4; }
+.wire-return { stroke: var(--data); stroke-opacity: 0.45; stroke-width: 1.4; stroke-dasharray: 2 4; }
+.nv-hide-data .wire-data, .nv-hide-data .wire-return { display: none; }
 .nv-wire.hl { stroke: var(--sel); stroke-opacity: 1; stroke-width: 3; }
 .nv-node { cursor: pointer; outline: none; }
 .nv-node:focus-visible .nv-card { stroke: var(--sel); stroke-width: 2.5; }
@@ -151,6 +157,7 @@ body[data-view="flow"] .calls-only, body:not([data-view="flow"]) .flow-only { di
         <span><i style="border-color:var(--node-line);background:var(--node)"></i>ループ</span>
         <span><i style="border-color:var(--node-method-line);background:var(--node-method)"></i>return・throw など</span>
         <span><i style="border-color:var(--node-ext-line);background:var(--node-ext);border-style:dashed"></i>try・入れ子の関数</span>
+        <span><i style="border-color:var(--data);background:var(--data);border-radius:50%"></i>変数・式</span>
       </span>
       <span class="legend calls-only">
         <span><i style="border-color:var(--node-line);background:var(--node)"></i>関数</span>
@@ -158,6 +165,7 @@ body[data-view="flow"] .calls-only, body:not([data-view="flow"]) .flow-only { di
         <span><i style="border-color:var(--node-ext-line);background:var(--node-ext);border-style:dashed"></i>外部</span>
       </span>
       <label class="calls-only"><input type="checkbox" id="showExt" checked>外部の呼び出しを表示</label>
+      <label class="flow-only"><input type="checkbox" id="showData" checked>変数の配線を表示</label>
       <button type="button" id="fit">全体表示</button>
     </div>
     <div id="crumbs" class="crumbs" aria-label="今見ている関数"></div>
@@ -469,6 +477,7 @@ function renderFlow(entry, flow) {
     onBackground: clearSelection,
   });
   nodeView.render(model);
+  nodeView.setDataVisible($('showData').checked);
 
   const count = flow.nodes.filter((n) => n.kind !== 'start' && n.kind !== 'end').length;
   setStat(`${entry.name}：文 ${count} 件`);
@@ -510,6 +519,13 @@ function selectFlowNode(d) {
   head.append(nm, ' ', lineButton(d.line));
   if (d.endLine > d.line) head.append(`〜${d.endLine}行`);
   info.append(head);
+  const reads = [...new Set((d.inputs || []).flatMap((i) => (i.reads || []).map((r) => r.name)))];
+  const defs = (d.outputs || []).filter((o) => o.binding).map((o) => (o.type ? `${o.name}: ${o.type}` : o.name));
+  if (reads.length > 0 || defs.length > 0) {
+    const vars = document.createElement('div');
+    vars.append(`読む変数: ${reads.join(', ') || 'なし'} ／ 定義する変数: ${defs.join(', ') || 'なし'}`);
+    info.append(vars);
+  }
   const targets = flowTargets(d);
   const enterable = new Set(targets.map((t) => t.offset));
   const callsUnresolved = (d.calls || []).filter((c) => !enterable.has(c.offset));
@@ -611,6 +627,7 @@ document.addEventListener('keydown', (ev) => {
   if (ev.key === 'Escape' && trail.length > 0) goTo(trail.length - 1);
 });
 $('showExt').addEventListener('change', () => { if (trail.length === 0) render(lastResult); });
+$('showData').addEventListener('change', () => { if (nodeView) nodeView.setDataVisible($('showData').checked); });
 $('fit').addEventListener('click', () => (nodeView ? nodeView.fit() : fitView()));
 $('sample').addEventListener('click', () => { src.value = SAMPLE; run(); });
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => cy && cy.style(styleSheet()));

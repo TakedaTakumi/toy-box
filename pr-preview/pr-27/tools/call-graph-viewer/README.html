@@ -49,7 +49,13 @@
 <li>ノードエディタ風の図で表示する（Unreal の Blueprint のように、左から右へ流れる）<ul>
 <li>ノードは、ヘッダ（種類ごとの色：分岐は紫、ループは緑、<code>return</code>・<code>throw</code> などは赤、<code>try</code> や入れ子の関数は灰、開始・終了は濃色）と、ソースの行番号（<code>L12</code>）、コードの本体を持つカード</li>
 <li>左に入口の実行ピン、右に出口の実行ピンがある。分岐は「はい／いいえ」、ループは「くり返す／終わる」、<code>try</code> は「例外」の出口を持つ。配線は、ピンからピンへの曲線で、ループの戻りは、ノードの下へ回り込む</li>
-<li>文の中の呼び出しは、ノードの中に 1 行ずつ並べ、戻り値のピン（右）と、引数のピン（左、引数のソース文字列つき）を表示する。引数と戻り値の<strong>データの配線は引かない</strong>（表示だけ）</li>
+<li><strong>変数と式のピン（青い丸）</strong>：左が入力、右が出力<ul>
+<li>開始ノードの右に、関数の<strong>引数</strong>（<code>xs: number[]</code> のように名前と型）。終了ノードの左に<strong>戻り値</strong>（型の注釈があれば、その型）。<code>return</code> ノードは、返す式を入力に持ち、戻り値を終了ノードへ送る</li>
+<li><code>if</code>・<code>while</code>・<code>do-while</code> の<strong>条件</strong>、<code>for</code> の<strong>初期値・条件・更新</strong>、<code>for-of</code>・<code>for-in</code> の<strong>反復対象</strong>（右に、ループ変数）、<code>switch</code>・<code>case</code> の<strong>判定値・値</strong>、<code>throw</code> の<strong>例外</strong>、変数の宣言の<strong>初期値</strong>は、それぞれ左の入力ピン。式全体が 1 つのピンで、ラベルは式のソース。<code>catch</code> の例外、宣言・代入で定義する変数は、右の出力ピン（<code>c: Cart</code> のように、分かる範囲で型つき）</li>
+<li>文の中の呼び出しは、ノードの中に 1 行ずつ並べ、呼び出しの対象（<code>obj.method()</code> の <code>obj</code>）と、引数ごとの入力ピン、戻り値の出力ピンを持つ（先頭の 4 件まで）</li>
+</ul>
+</li>
+<li><strong>変数の配線（青い曲線）</strong>：定義の出力ピンから、その値を読む入力ピンへ引く。再代入・<code>if/else</code> の合流・ループでの更新を追い、「この読み出しに届く値は、どの宣言・代入か」を示す（合流するところでは、複数の配線が 1 つのピンに入る）。「変数の配線を表示」のチェックで隠せる。ノードを選ぶと、そのノードの配線を強調する</li>
 <li>背景はグリッド。ドラッグで移動、ホイールかピンチで拡大縮小、「全体表示」で全体が収まる。色は、ページのライト／ダークのテーマに合わせる</li>
 </ul>
 </li>
@@ -79,6 +85,19 @@
 <li>変数の型は関数ごとのスコープで追跡し、ブロックスコープは区別しない。分割代入・レスト引数・<code>catch</code> の変数は、型が不明な変数として、外側の同名変数を隠す</li>
 <li><code>new Foo()</code> は、<code>Foo.constructor</code> がなければ、同名の関数 <code>Foo</code>（ES5 式のコンストラクタ関数）に接続する</li>
 <li>行番号は、画面の行（<code>\n</code> 区切り）に揃える。U+2028 / U+2029 は空白に、単独の <code>\r</code> は改行に置き換えて解析する</li>
+</ul>
+<h2>変数の流れの範囲</h2>
+<ul>
+<li>スコープ：引数・<code>var</code>（関数の先頭に巻き上げ）・<code>let</code>/<code>const</code>/<code>class</code>/関数宣言（ブロックごと）・ループ変数・<code>catch</code> の例外・分割代入・レスト・デフォルト値・シャドーイング・クロージャ（入れ子の関数が読む外側の変数は、その関数を含む文のピンにつながる）に対応する</li>
+<li>変数の定義になるもの：宣言、<code>=</code>・<code>+=</code> などの代入、<code>++</code>・<code>--</code>、ループ変数、<code>catch</code> の例外、入れ子の関数宣言の名前</li>
+<li>到達する定義を、制御フロー上で求める。<code>try</code> の中の代入は、<code>catch</code> と <code>finally</code> に届く（例外は途中のどこからでも起きるため）</li>
+<li>型は、型注釈と、初期値（<code>new X()</code>・数値・文字列・真偽値のリテラル）から分かる範囲だけ付ける</li>
+<li>式は 1 つのピンにまとめる。式の中の演算は、分けない</li>
+<li>変数への再代入だけを追う。<code>obj.x = 1</code> や <code>xs.push(2)</code> のような、中身の変更は、変数の定義にしない（読み出しとして <code>obj</code>・<code>xs</code> を集める）</li>
+<li>入れ子の関数の中での、外側の変数への代入は追わない。外側の関数・モジュールの変数（定義が、この図の外にあるもの）や、グローバルは、配線にならない</li>
+<li>呼び出しの対象や引数のピンがない呼び出し（5 件目以降）が読む変数は、その文の「式」のピンにつながる</li>
+<li>配線は 3000 本まで。超えると警告する</li>
+<li><code>eval</code>・<code>with</code>・動的なプロパティ参照は扱わない</li>
 </ul>
 <h2>制御フローの範囲</h2>
 <ul>
@@ -114,6 +133,8 @@
 <h2>構成</h2>
 <ul>
 <li><code>analyze.js</code>：解析ロジック。パーサを外から渡す純粋関数で、DOM に依存しない（<code>tests/call-graph-analyze.test.mjs</code> でテスト）</li>
+<li><code>bindings.js</code>：スコープの解決と、式・文の中の変数の読み書きの抽出</li>
+<li><code>dataflow.js</code>：制御フロー上の到達定義と、変数の配線（DOM に依存しない。<code>tests/call-graph-dataflow.test.mjs</code> でテスト。独立実装の全経路探索との照合を含む）</li>
 <li><code>flow.js</code>：関数の制御フローを作る（DOM に依存しない。<code>tests/call-graph-flow.test.mjs</code> でテスト）</li>
 <li><code>node-layout.js</code>：制御フローから、ノードの大きさ・ピン・配線の座標を求める。配置は、外から渡す関数（dagre）に任せ、失敗しても単純な並べ方で続ける（DOM に依存しない。<code>tests/call-graph-node-layout.test.mjs</code> でテスト）</li>
 <li><code>node-view.js</code>：ノードエディタ風の図を SVG で描き、パン・ズーム・選択を扱う</li>
