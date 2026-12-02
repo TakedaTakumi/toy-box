@@ -476,3 +476,22 @@ test('先頭が同じ長い呼び出し式は、別々の外部ノードにす�
   const lines = r.edges.map((e) => e.lines.length).sort();
   assert.deepEqual(lines, [1, 2]);
 });
+
+test('U+2028 / U+2029 / 単独の \\r を含むソースでも、行番号は画面の行（\\n 区切り）に揃う', () => {
+  const cases = ['// a\u2028b\nfunction f() {}', '// a\u2029b\nfunction f() {}', 'const s = "a\u2028b";\nfunction f() {}'];
+  for (const src of cases) {
+    const r = run(src);
+    assert.equal(r.nodes.find((n) => n.name === 'f').line, 2, JSON.stringify(src));
+  }
+  const cr = run('// a\rfunction f() {}\nfunction g() { f(); }');
+  assert.equal(cr.nodes.find((n) => n.name === 'f').line, 2);
+  assert.equal(cr.nodes.find((n) => n.name === 'g').line, 3);
+});
+
+test('解析に渡すソースは、改行の置き換えで長さが変わらない', () => {
+  let received = null;
+  const src = 'a\u2028b\rc\r\nd\u2029';
+  analyze(src, (t) => { received = t; return { program: { type: 'Program', body: [] } }; });
+  assert.equal(received.length, src.length);
+  assert.equal(received, 'a b\nc\r\nd ');
+});

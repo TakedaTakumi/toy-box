@@ -20,6 +20,9 @@ const FUNCTION_VALUE_TYPES = new Set(['ArrowFunctionExpression', 'FunctionExpres
 const ANONYMOUS_FUNCTION_TYPES = new Set(['ArrowFunctionExpression', 'FunctionExpression', 'ObjectMethod']);
 const CALL_TYPES = new Set(['CallExpression', 'OptionalCallExpression', 'NewExpression']);
 
+// 行番号を、画面の行（\n 区切り）に揃える。Babel は単独の \r や U+2028/2029 も改行と数えるので、長さを変えずに置き換える
+const normalizeLineBreaks = (text) => text.replace(/\r(?!\n)/g, '\n').replace(/[\u2028\u2029]/g, ' ');
+
 const emptyResult = (warnings) => ({ nodes: [], edges: [], warnings, stats: { unresolvedCalls: 0 } });
 
 // 変数名 → クラス名（型が不明な変数は null にして、外側の同名変数を隠す）
@@ -136,9 +139,10 @@ export function analyze(source, parse, options = {}) {
   const maxNodes = limit(opts.maxNodes, MAX_NODES);
   const maxEdges = limit(opts.maxEdges, MAX_EDGES);
 
+  const text = normalizeLineBreaks(source);
   let ast;
   try {
-    ast = parse(source);
+    ast = parse(text);
   } catch (e) {
     const line = e && e.loc ? e.loc.line : undefined;
     return emptyResult([{ type: 'parse-error', message: String((e && e.message) || e), line }]);
@@ -259,14 +263,14 @@ export function analyze(source, parse, options = {}) {
         }
         if (CALL_TYPES.has(node.type)) {
           const target = describeCallee(node, ctx.className, ctx.scope);
-          const text = calleeText(source, node);
+          const callee = calleeText(text, node);
           rawCalls.push({
             from: ctx.fnId,
             key: target ? target.key : null,
             fallbackKey: target && target.fallbackKey ? target.fallbackKey : null,
             newClass: target && target.newClass ? target.newClass : null,
-            text: text.display,
-            textKey: text.key,
+            text: callee.display,
+            textKey: callee.key,
             line: node.loc ? node.loc.start.line : 0,
           });
         }
