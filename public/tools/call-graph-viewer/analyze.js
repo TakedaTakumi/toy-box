@@ -2,6 +2,8 @@
 
 export const MAX_SOURCE_LENGTH = 500_000;
 export const MAX_NODES = 500;
+export const MAX_UNRESOLVED_PER_NODE = 20;
+export const MAX_CALLEE_TEXT = 60;
 export const PARSER_OPTIONS = Object.freeze({
   sourceType: 'module',
   plugins: ['typescript', 'jsx'],
@@ -11,15 +13,45 @@ export const PARSER_OPTIONS = Object.freeze({
 const TOP_LEVEL_ID = '(top-level)';
 const SKIP_KEYS = new Set(['loc', 'extra', 'leadingComments', 'trailingComments', 'innerComments', 'comments', 'tokens', 'errors']);
 const FUNCTION_VALUE_TYPES = new Set(['ArrowFunctionExpression', 'FunctionExpression']);
+const ANONYMOUS_FUNCTION_TYPES = new Set(['ArrowFunctionExpression', 'FunctionExpression', 'ObjectMethod']);
 const CALL_TYPES = new Set(['CallExpression', 'OptionalCallExpression', 'NewExpression']);
 
 const emptyResult = (warnings) => ({ nodes: [], edges: [], warnings, stats: { unresolvedCalls: 0 } });
+
+// 変数名 → クラス名（型が不明な変数は null にして、外側の同名変数を隠す）
+class Scope {
+  constructor(parent) {
+    this.parent = parent;
+    this.types = new Map();
+  }
+  set(name, type) {
+    this.types.set(name, type);
+  }
+  get(name) {
+    for (let s = this; s; s = s.parent) if (s.types.has(name)) return s.types.get(name);
+    return null;
+  }
+}
 
 function keyName(key) {
   if (!key) return null;
   if (key.type === 'Identifier') return key.name;
   if (key.type === 'PrivateName') return '#' + key.id.name;
   return null;
+}
+
+// 型注釈が単純なクラス参照（Cart）のときだけクラス名を返す
+function typeNameOf(annotation) {
+  const t = annotation && annotation.typeAnnotation;
+  if (t && t.type === 'TSTypeReference' && t.typeName && t.typeName.type === 'Identifier') return t.typeName.name;
+  return null;
+}
+
+function bindParams(fnNode, scope) {
+  for (const param of fnNode.params || []) {
+    const p = param && param.type === 'AssignmentPattern' ? param.left : param;
+    if (p && p.type === 'Identifier') scope.set(p.name, typeNameOf(p.typeAnnotation));
+  }
 }
 
 function* childNodes(node) {
@@ -34,20 +66,31 @@ function* childNodes(node) {
   }
 }
 
-function describeCallee(call, className) {
+function describeCallee(call, className, scope) {
   const callee = call.callee;
   if (!callee) return null;
   if (call.type === 'NewExpression') {
-    return callee.type === 'Identifier' ? { key: callee.name + '.constructor' } : null;
+    return callee.type === 'Identifier' ? { key: callee.name + '.constructor', newClass: callee.name } : null;
   }
   if (callee.type === 'Identifier') return { key: callee.name };
   if (callee.type === 'MemberExpression' || callee.type === 'OptionalMemberExpression') {
     const prop = callee.computed ? null : keyName(callee.property);
     if (!prop) return null;
     if (callee.object.type === 'ThisExpression') return className ? { key: className + '.' + prop } : null;
-    if (callee.object.type === 'Identifier') return { key: callee.object.name + '.' + prop };
+    if (callee.object.type === 'Identifier') {
+      const owner = scope.get(callee.object.name) || callee.object.name;
+      return { key: owner + '.' + prop };
+    }
   }
   return null;
+}
+
+function calleeText(source, call) {
+  const c = call.callee;
+  if (!c || typeof c.start !== 'number' || typeof c.end !== 'number') return '(不明)';
+  const text = source.slice(c.start, c.end).replace(/\s+/g, ' ').trim();
+  const label = call.type === 'NewExpression' ? 'new ' + text : text;
+  return label.length > MAX_CALLEE_TEXT ? label.slice(0, MAX_CALLEE_TEXT) + '…' : label;
 }
 
 // parse: (source: string) => Babel の File ノード
@@ -80,6 +123,7 @@ export function analyze(source, parse, options = {}) {
 
   const nodes = [];
   const rawCalls = [];
+  const knownClasses = new Set();
 
   const define = (name, kind, astNode) => {
     const line = astNode.loc ? astNode.loc.start.line : 1;
@@ -89,26 +133,37 @@ export function analyze(source, parse, options = {}) {
     return id;
   };
 
-  // ctx: { fnId: 呼び出し元の関数ID, className: this のクラス名 }
+  // 関数の本体用の文脈。引数の型注釈を新しいスコープに登録する
+  const enterFunction = (fnNode, fnId, ctx) => {
+    const scope = new Scope(ctx.scope);
+    bindParams(fnNode, scope);
+    return { fnId, className: ctx.className, scope };
+  };
+
+  // ctx: { fnId: 呼び出し元の関数ID, className: this のクラス名, scope: 変数の型 }
   const visit = (node, ctx, hint) => {
     switch (node.type) {
       case 'FunctionDeclaration': {
         if (node.id) {
           const fnId = define(node.id.name, 'function', node);
-          visitChildren(node, { fnId, className: ctx.className });
+          visitChildren(node, enterFunction(node, fnId, ctx));
           return;
         }
         break;
       }
       case 'VariableDeclarator': {
-        if (node.id.type === 'Identifier' && node.init) {
-          if (FUNCTION_VALUE_TYPES.has(node.init.type)) {
+        if (node.id.type === 'Identifier') {
+          const init = node.init;
+          const declared = typeNameOf(node.id.typeAnnotation)
+            || (init && init.type === 'NewExpression' && init.callee.type === 'Identifier' ? init.callee.name : null);
+          ctx.scope.set(node.id.name, declared);
+          if (init && FUNCTION_VALUE_TYPES.has(init.type)) {
             const fnId = define(node.id.name, 'function', node);
-            visitChildren(node.init, { fnId, className: ctx.className });
+            visitChildren(init, enterFunction(init, fnId, ctx));
             return;
           }
-          if (node.init.type === 'ClassExpression') {
-            visit(node.init, ctx, { className: node.id.name });
+          if (init && init.type === 'ClassExpression') {
+            visit(init, ctx, { className: node.id.name });
             return;
           }
         }
@@ -117,7 +172,8 @@ export function analyze(source, parse, options = {}) {
       case 'ClassDeclaration':
       case 'ClassExpression': {
         const className = (node.id && node.id.name) || (hint && hint.className) || null;
-        visitChildren(node, { fnId: ctx.fnId, className });
+        if (className) knownClasses.add(className);
+        visitChildren(node, { fnId: ctx.fnId, className, scope: ctx.scope });
         return;
       }
       case 'ClassMethod':
@@ -125,7 +181,7 @@ export function analyze(source, parse, options = {}) {
         const name = node.kind === 'constructor' ? 'constructor' : node.computed ? null : keyName(node.key);
         if (name && ctx.className) {
           const fnId = define(`${ctx.className}.${name}`, 'method', node);
-          visitChildren(node, { fnId, className: ctx.className });
+          visitChildren(node, enterFunction(node, fnId, ctx));
           return;
         }
         break;
@@ -135,15 +191,25 @@ export function analyze(source, parse, options = {}) {
         const name = node.computed ? null : keyName(node.key);
         if (name && ctx.className && node.value && FUNCTION_VALUE_TYPES.has(node.value.type)) {
           const fnId = define(`${ctx.className}.${name}`, 'method', node);
-          visitChildren(node.value, { fnId, className: ctx.className });
+          visitChildren(node.value, enterFunction(node.value, fnId, ctx));
           return;
         }
         break;
       }
       default:
+        if (ANONYMOUS_FUNCTION_TYPES.has(node.type)) {
+          visitChildren(node, enterFunction(node, ctx.fnId, ctx));
+          return;
+        }
         if (CALL_TYPES.has(node.type)) {
-          const target = describeCallee(node, ctx.className);
-          rawCalls.push({ from: ctx.fnId, key: target ? target.key : null, line: node.loc ? node.loc.start.line : 0 });
+          const target = describeCallee(node, ctx.className, ctx.scope);
+          rawCalls.push({
+            from: ctx.fnId,
+            key: target ? target.key : null,
+            newClass: target && target.newClass ? target.newClass : null,
+            text: calleeText(source, node),
+            line: node.loc ? node.loc.start.line : 0,
+          });
         }
     }
     visitChildren(node, ctx);
@@ -153,7 +219,7 @@ export function analyze(source, parse, options = {}) {
     for (const child of childNodes(node)) visit(child, ctx);
   };
 
-  visitChildren(root.program, { fnId: null, className: null });
+  visitChildren(root.program, { fnId: null, className: null, scope: new Scope(null) });
 
   const kept = nodes.slice(0, maxNodes);
   if (nodes.length > kept.length) {
@@ -173,13 +239,24 @@ export function analyze(source, parse, options = {}) {
   }
 
   const edgeMap = new Map();
+  const unresolvedByNode = new Map();
   let unresolvedCalls = 0;
   let needsTopLevel = false;
   for (const call of rawCalls) {
     const targets = call.key ? byName.get(call.key) : null;
     const from = call.from === null ? TOP_LEVEL_ID : call.from;
-    if (!targets || (call.from !== null && !keptIds.has(call.from))) {
+    if (call.from !== null && !keptIds.has(call.from)) {
       unresolvedCalls++;
+      continue;
+    }
+    if (!targets) {
+      // コンストラクタを持たないクラスの new は、辿る先がないだけで未解決ではない
+      if (call.newClass && knownClasses.has(call.newClass)) continue;
+      unresolvedCalls++;
+      let u = unresolvedByNode.get(from);
+      if (!u) unresolvedByNode.set(from, (u = { texts: new Set(), count: 0 }));
+      u.count++;
+      if (u.texts.size < MAX_UNRESOLVED_PER_NODE) u.texts.add(call.text);
       continue;
     }
     if (call.from === null) needsTopLevel = true;
@@ -191,6 +268,12 @@ export function analyze(source, parse, options = {}) {
     }
   }
   if (needsTopLevel) kept.unshift({ id: TOP_LEVEL_ID, name: TOP_LEVEL_ID, kind: 'module', line: 1 });
+
+  for (const n of kept) {
+    const u = unresolvedByNode.get(n.id);
+    n.unresolved = u ? [...u.texts] : [];
+    n.unresolvedCount = u ? u.count : 0;
+  }
 
   if (unresolvedCalls > 0) {
     warnings.push({ type: 'unresolved-calls', message: `呼び出し先を特定できなかった呼び出しが ${unresolvedCalls} 件あります（外部ライブラリ・動的呼び出しなど）` });

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fc from 'fast-check';
 import { parse as babelParse } from '@babel/parser';
-import { analyze, PARSER_OPTIONS, MAX_SOURCE_LENGTH, MAX_NODES } from '../public/tools/call-graph-viewer/analyze.js';
+import { analyze, PARSER_OPTIONS, MAX_SOURCE_LENGTH, MAX_NODES, MAX_UNRESOLVED_PER_NODE, MAX_CALLEE_TEXT } from '../public/tools/call-graph-viewer/analyze.js';
 
 const parse = (src) => babelParse(src, PARSER_OPTIONS);
 const run = (src, options) => analyze(src, parse, options);
@@ -158,4 +158,75 @@ test('任意の文字列を渡しても、例外を投げず形の整った結�
     const ids = new Set(r.nodes.map((n) => n.id));
     for (const e of r.edges) assert.ok(ids.has(e.from) && ids.has(e.to));
   }), { numRuns: 200 });
+});
+
+const CART = `
+  class Cart {
+    add(p: number) {}
+    total() { return 0; }
+  }
+  class Shop { add() {} }
+`;
+
+test('new で作った変数経由のメソッド呼び出しを、そのクラスに接続する', () => {
+  const r = run(CART + 'function main() { const c = new Cart(); c.add(1); c.total(); }');
+  assert.deepEqual(edgePairs(r), ['main->Cart.add', 'main->Cart.total']);
+});
+
+test('引数や変数の型注釈から、メソッド呼び出しを接続する', () => {
+  const r = run(CART + 'function f(c: Cart, s?: Shop) { c.total(); s.add(); }\nconst g = (x: Cart = make()) => x.add(1);\nconst v: Shop = make();\nv.add();');
+  assert.deepEqual(edgePairs(r), ['(top-level)->Shop.add', 'f->Cart.total', 'f->Shop.add', 'g->Cart.add']);
+});
+
+test('内側の同名の変数が、外側の型を隠す', () => {
+  const r = run(CART + 'function f(c: Cart) { const h = (c: Shop) => c.add(); h(); }');
+  assert.deepEqual(edgePairs(r), ['f->h', 'h->Shop.add']);
+  const r2 = run(CART + 'function f(c: Cart) { const h = (c) => c.add(); h(); }');
+  assert.deepEqual(edgePairs(r2), ['f->h']);
+  assert.ok(r2.nodes.find((n) => n.name === 'h').unresolved.includes('c.add'));
+});
+
+test('型が分からない変数の呼び出しは、ノードに未解決として残る', () => {
+  const r = run(CART + 'function f(x: any, y: Cart[]) { x.add(); y.map(1); console.log(1); }');
+  const f = r.nodes.find((n) => n.name === 'f');
+  assert.deepEqual(f.unresolved, ['x.add', 'y.map', 'console.log']);
+  assert.equal(f.unresolvedCount, 3);
+});
+
+test('コンストラクタのないクラスの new は、未解決に数えない', () => {
+  const r = run(CART + 'function f() { new Cart(); new Missing(); }');
+  assert.deepEqual(r.nodes.find((n) => n.name === 'f').unresolved, ['new Missing']);
+});
+
+test('未解決の記録は、件数・長さに上限がある', () => {
+  const calls = Array.from({ length: MAX_UNRESOLVED_PER_NODE + 10 }, (_, i) => `ext${i}.run();`).join(' ');
+  const long = 'x'.repeat(MAX_CALLEE_TEXT * 3);
+  const r = run(`function f() { ${calls} ${long}(); }`);
+  const f = r.nodes[0];
+  assert.equal(f.unresolved.length, MAX_UNRESOLVED_PER_NODE);
+  assert.equal(f.unresolvedCount, MAX_UNRESOLVED_PER_NODE + 11);
+  const r2 = run(`function g() { ${long}(); }`);
+  assert.ok(r2.nodes[0].unresolved[0].length <= MAX_CALLEE_TEXT + 1);
+});
+
+test('ジェネリクスは基底のクラスに解決し、ユニオン・修飾名・欠損などは未解決にして、例外を投げない', () => {
+  const r = run(CART + `
+    function f(a: Cart<number>, b: Cart | Shop, c: ns.Cart, d: [Cart], e: typeof Cart, g = null, ...h) {
+      a.total(); b.total(); c.total(); d.total(); e.total(); g.total(); h.total();
+    }`);
+  assert.equal(r.nodes.find((n) => n.name === 'f').unresolvedCount, 6);
+  assert.deepEqual(edgePairs(r), ['f->Cart.total']);
+});
+
+test('生成したインスタンス経由の呼び出しが、そのまま復元される', () => {
+  fc.assert(fc.property(callGraph, (g) => {
+    const methods = Array.from({ length: g.n }, (_, i) => `m${i}() {}`).join(' ');
+    const fns = Array.from({ length: g.n }, (_, i) => {
+      const body = g.calls.filter(([a]) => a === i).map(([, b]) => `o.m${b}();`).join(' ');
+      return `function fn${i}(o: Box) { ${body} }`;
+    }).join('\n');
+    const r = run(`class Box { ${methods} }\n${fns}`);
+    assert.deepEqual(edgePairs(r), g.calls.map(([a, b]) => `fn${a}->Box.m${b}`).sort());
+    for (const n of r.nodes) assert.equal(n.unresolvedCount, 0);
+  }), { numRuns: 100 });
 });
