@@ -21,6 +21,8 @@
   --node-module: #eef0f4;
   --node-module-line: #5b6b82;
   --node-ext: #f4f5f7;
+  --flow-branch: #6d4ad8;
+  --flow-branch-bg: #efeafd;
   --node-ext-line: #8593a8;
   --sel: #c77a0a;
   --mark: rgba(199, 122, 10, 0.2);
@@ -48,6 +50,8 @@
     --node-module: #243044;
     --node-module-line: #9aabc2;
     --node-ext: #1d283a;
+    --flow-branch: #b69cff;
+    --flow-branch-bg: #2a2150;
     --node-ext-line: #7b8ca5;
     --sel: #f0a63a;
     --mark: rgba(240, 166, 58, 0.25);
@@ -81,6 +85,12 @@ textarea:focus-visible, button:focus-visible { outline: 2px solid var(--sel); ou
 #warnings { margin: 0; padding: 6px 10px 6px 26px; border-top: 1px solid var(--line); font-size: 0.75rem; color: var(--warn); max-height: 6.5em; overflow: auto; }
 #warnings:empty { display: none; }
 .legend { display: inline-flex; gap: 10px; }
+.crumbs { display: none; flex-wrap: wrap; gap: 4px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--line); font-size: 0.8125rem; }
+.crumbs .name { font-family: var(--mono); font-weight: 700; }
+.crumbs .sep { color: var(--muted); }
+body[data-view="flow"] .crumbs { display: flex; }
+body[data-view="flow"] .calls-only, body:not([data-view="flow"]) .flow-only { display: none; }
+#info button.enter { margin-left: 6px; padding: 0 8px; font-size: 0.75rem; }
 .bar label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
 .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; border: 2px solid; }
 </style>
@@ -102,14 +112,21 @@ textarea:focus-visible, button:focus-visible { outline: 2px solid var(--sel); ou
   <section>
     <div class="bar">
       <span id="stat">読み込み中…</span><span class="spacer"></span>
-      <span class="legend">
+      <span class="legend flow-only">
+        <span><i style="border-color:var(--flow-branch);background:var(--flow-branch-bg)"></i>分岐</span>
+        <span><i style="border-color:var(--node-line);background:var(--node)"></i>ループ</span>
+        <span><i style="border-color:var(--node-method-line);background:var(--node-method)"></i>return・throw・break・continue</span>
+        <span><i style="border-color:var(--node-ext-line);background:var(--node-ext);border-style:dashed"></i>try・入れ子の関数</span>
+      </span>
+      <span class="legend calls-only">
         <span><i style="border-color:var(--node-line);background:var(--node)"></i>関数</span>
         <span><i style="border-color:var(--node-method-line);background:var(--node-method)"></i>メソッド</span>
         <span><i style="border-color:var(--node-ext-line);background:var(--node-ext);border-style:dashed"></i>外部</span>
       </span>
-      <label><input type="checkbox" id="showExt" checked>外部の呼び出しを表示</label>
+      <label class="calls-only"><input type="checkbox" id="showExt" checked>外部の呼び出しを表示</label>
       <button type="button" id="fit">全体表示</button>
     </div>
+    <div id="crumbs" class="crumbs" aria-label="今見ている関数"></div>
     <div id="graph" role="img" aria-label="関数呼び出しグラフ"></div>
     <div id="info">ノードをクリックすると、詳細とソース位置を表示します</div>
     <ul id="warnings"></ul>
@@ -121,6 +138,7 @@ textarea:focus-visible, button:focus-visible { outline: 2px solid var(--sel); ou
 <script src="https://cdn.jsdelivr.net/npm/cytoscape-dagre@2.5.0/cytoscape-dagre.js" integrity="sha384-u69h9ebXeSjlg6q/rb1zKTRAGu/h8deCl0409xpS/QJctMKnc4M9Fzkm01VOQdeF" crossorigin="anonymous"></script>
 <script type="module">
 import { analyze, PARSER_OPTIONS } from './analyze.js';
+import { buildFlow } from './flow.js';
 import { countLines, lineRange } from './lines.js';
 import { visibleGraph, nextEdgeLine, initialJump } from './graph-view.js';
 
@@ -144,8 +162,14 @@ function format(s: string) { return s.trim(); }
 
 function main() {
   const c = new Cart();
-  c.add(100);
-  render(c);
+  for (const price of [100, 250]) {
+    c.add(price);
+  }
+  if (c.total() > 0) {
+    render(c);
+  } else {
+    console.log('empty');
+  }
 }
 function render(c: Cart) {
   console.log(format(String(c.total())));
@@ -158,7 +182,13 @@ const src = $('src');
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
 let cy = null;
-let lastResult = { nodes: [], edges: [] };
+let lastResult = { nodes: [], edges: [], calls: [], warnings: [] };
+// 中に入った関数の道筋。空なら呼び出しグラフを表示している
+let trail = [];
+let nodeById = new Map();
+// 解決できた呼び出しの、呼び出し式の位置 → 接続先のノード ID
+let callTargets = new Map();
+document.body.dataset.view = 'calls';
 
 function styleSheet() {
   return [
@@ -174,8 +204,31 @@ function styleSheet() {
     { selector: 'edge[?external]', style: { 'line-style': 'dashed', 'line-color': css('--node-ext-line'), 'target-arrow-color': css('--node-ext-line') } },
     { selector: '.sel', style: { 'border-color': css('--sel'), 'border-width': 4 } },
     { selector: 'edge.hl', style: { 'line-color': css('--sel'), 'target-arrow-color': css('--sel'), width: 3 } },
+    { selector: 'node[?flow]', style: {
+      label: 'data(text)', 'text-wrap': 'wrap', 'text-max-width': 280, shape: 'rectangle', width: 'data(w)', height: 'data(h)', 'font-size': 11.5,
+      'background-color': css('--surface'), 'border-color': css('--muted'), 'border-width': 1.5,
+    } },
+    { selector: 'node[?flow][kind = "start"], node[?flow][kind = "end"]', style: { shape: 'round-rectangle', 'background-color': css('--accent'), color: css('--on-accent'), 'border-color': css('--accent') } },
+    { selector: 'node[?flow][kind = "branch"], node[?flow][kind = "case"]', style: { shape: 'cut-rectangle', 'background-color': css('--flow-branch-bg'), 'border-color': css('--flow-branch'), 'border-width': 2 } },
+    { selector: 'node[?flow][kind = "loop"]', style: { shape: 'barrel', 'background-color': css('--node'), 'border-color': css('--node-line'), 'border-width': 2 } },
+    { selector: 'node[?flow][kind = "jump"]', style: { shape: 'round-tag', 'background-color': css('--node-method'), 'border-color': css('--node-method-line'), 'border-width': 2 } },
+    { selector: 'node[?flow][kind = "try"], node[?flow][kind = "catch"], node[?flow][kind = "finally"], node[?flow][kind = "nested"]', style: { shape: 'round-rectangle', 'background-color': css('--node-ext'), 'border-color': css('--node-ext-line'), 'border-style': 'dashed' } },
+    { selector: 'node.unreach', style: { opacity: 0.45, 'border-style': 'dotted' } },
+    { selector: 'edge[label]', style: { label: 'data(label)', 'font-size': 10, color: css('--muted'), 'text-background-color': css('--surface'), 'text-background-opacity': 1, 'text-background-padding': 2 } },
+    { selector: 'edge[kind = "exception"], edge[kind = "fallthrough"]', style: { 'line-style': 'dashed', 'line-color': css('--warn'), 'target-arrow-color': css('--warn') } },
+    { selector: 'edge[kind = "loop"]', style: { 'line-color': css('--node-line'), 'target-arrow-color': css('--node-line') } },
     { selector: '.dim', style: { opacity: 0.25 } },
   ];
+}
+
+// 全体が収まるように表示する。ノードが少ないときに、拡大しすぎないよう上限を設ける
+function fitView() {
+  if (!cy) return;
+  cy.fit(undefined, 20);
+  if (cy.zoom() > 1.2) {
+    cy.zoom(1.2);
+    cy.center();
+  }
 }
 
 // 画面に出す文言。ソースを編集して再解析していない間は、古い結果であることを添える
@@ -192,18 +245,24 @@ function showStat() {
 
 function render(result) {
   lastResult = result;
+  trail = [];
+  document.body.dataset.view = 'calls';
+  $('crumbs').replaceChildren();
+  $('graph').setAttribute('aria-label', '関数呼び出しグラフ');
   const view = visibleGraph(result, $('showExt').checked);
   if (cy) cy.destroy();
   const kindOf = new Map(view.nodes.map((n) => [n.id, n.kind]));
   const elements = [
-    ...view.nodes.map((n) => ({ data: { id: n.id, name: n.name, kind: n.kind, line: n.line } })),
+    ...view.nodes.map((n) => ({ data: { id: n.id, name: n.name, kind: n.kind, line: n.line, range: n.range } })),
     ...view.edges.map((e, i) => ({ data: { id: 'e' + i, source: e.from, target: e.to, lines: e.lines, external: kindOf.get(e.to) === 'external' } })),
   ];
   cy = cytoscape({
     container: $('graph'), elements, style: styleSheet(),
-    layout: { name: 'dagre', rankDir: 'LR', nodeSep: 24, rankSep: 70, fit: true, padding: 20 },
+    layout: { name: 'dagre', rankDir: 'LR', nodeSep: 24, rankSep: 70, fit: false, padding: 20 },
   });
+  fitView();
   cy.on('tap', 'node', (ev) => select(ev.target));
+  cy.on('dbltap', 'node', (ev) => enterFromCallNode(ev.target.data()));
   cy.on('tap', 'edge', (ev) => selectEdge(ev.target));
   cy.on('tap', (ev) => { if (ev.target === cy) clearSelection(); });
 
@@ -221,7 +280,9 @@ function render(result) {
 function clearSelection() {
   jumpState = initialJump;
   if (cy) cy.elements().removeClass('sel hl dim');
-  $('info').textContent = 'ノードで定義の位置、矢印で呼び出しの位置をソース欄に表示します';
+  $('info').textContent = trail.length > 0
+    ? 'ノードでその文の位置を表示します。呼び出しや ƒ のボタン（またはダブルクリック）で、その関数の中に入れます'
+    : 'ノードで定義の位置、矢印で呼び出しの位置をソース欄に表示します。ノードのダブルクリックで、関数の中を見られます';
 }
 
 function lineButton(line) {
@@ -248,6 +309,7 @@ function select(node) {
   nm.className = 'name';
   nm.textContent = d.name;
   head.append(nm, d.kind === 'external' ? ' （外部）最初の呼び出し: ' : ' 定義: ', lineButton(d.line));
+  if (d.range && d.kind !== 'external') head.append(enterButton('中を見る', callEntry(d)));
   const callers = document.createElement('div');
   callers.append('呼び出し元: ');
   const incoming = node.incomers('edge');
@@ -286,6 +348,165 @@ function selectEdge(edge) {
   for (const line of lines) head.append(lineButton(line));
   info.append(head);
   if (next.line !== null) jumpToLine(next.line);
+}
+
+// 呼び出しグラフのノードから、関数の中（制御フロー）に入る
+function callEntry(d) {
+  return { name: d.name, range: d.range, kind: d.kind };
+}
+
+function enterButton(label, entry, title) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'enter';
+  b.textContent = label;
+  if (title) b.title = title;
+  b.addEventListener('click', () => enterFlow(entry));
+  return b;
+}
+
+function notice(message) {
+  $('info').replaceChildren(Object.assign(document.createElement('div'), { textContent: message }));
+}
+
+function enterFromCallNode(d) {
+  if (d.range && d.kind !== 'external') enterFlow(callEntry(d));
+}
+
+function buildEntryFlow(entry) {
+  return buildFlow(src.value, parseSource, entry.range, { program: entry.kind === 'module' });
+}
+
+function enterFlow(entry) {
+  if (!parse) return;
+  if (stale) {
+    notice('ソースを編集したため、「解析」で更新してから、関数の中に入ってください');
+    return;
+  }
+  const flow = buildEntryFlow(entry);
+  if (flow.nodes.length === 0) {
+    notice(flow.warnings.map((w) => w.message).join(' / ') || '制御フローを作れませんでした');
+    return;
+  }
+  trail.push(entry);
+  renderFlow(entry, flow);
+}
+
+function goTo(depth) {
+  trail = trail.slice(0, depth);
+  if (trail.length === 0) {
+    render(lastResult);
+    return;
+  }
+  const entry = trail[trail.length - 1];
+  renderFlow(entry, buildEntryFlow(entry));
+}
+
+function updateCrumbs() {
+  const box = $('crumbs');
+  box.replaceChildren();
+  const crumb = (label, depth) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = label;
+    b.addEventListener('click', () => goTo(depth));
+    return b;
+  };
+  const sep = () => Object.assign(document.createElement('span'), { className: 'sep', textContent: '›' });
+  box.append(crumb('全体', 0));
+  trail.forEach((entry, i) => {
+    box.append(sep());
+    if (i === trail.length - 1) box.append(Object.assign(document.createElement('span'), { className: 'name', textContent: entry.name }));
+    else box.append(crumb(entry.name, i + 1));
+  });
+}
+
+function flowSize(text) {
+  const lines = text.split('\n');
+  const maxLen = Math.max(...lines.map((l) => l.length));
+  const w = Math.min(300, Math.max(64, maxLen * 7 + 28));
+  const rows = lines.reduce((n, l) => n + Math.max(1, Math.ceil((l.length * 7) / (w - 28))), 0);
+  return { w, h: rows * 15 + 16 };
+}
+
+function renderFlow(entry, flow) {
+  document.body.dataset.view = 'flow';
+  $('graph').setAttribute('aria-label', `${entry.name} の制御フロー`);
+  if (cy) cy.destroy();
+  const elements = [
+    ...flow.nodes.map((n) => {
+      const calls = n.calls.length > 0 ? `\n→ ${n.calls.map((c) => c.text).join(', ')}${n.callsMore > 0 ? ` ほか${n.callsMore}件` : ''}` : '';
+      const nested = n.kind !== 'nested' && n.nested.length > 0 ? `\n${n.nested.map((x) => x.label).join(', ')}${n.nestedMore > 0 ? ` ほか${n.nestedMore}件` : ''}` : '';
+      const clip = (t) => (t.length > 90 ? t.slice(0, 90) + '…' : t);
+      const text = n.label + clip(calls) + clip(nested);
+      return { data: { id: n.id, name: text, text, kind: n.kind, line: n.line, endLine: n.endLine, flow: true, calls: n.calls, callsMore: n.callsMore, nested: n.nested, nestedMore: n.nestedMore, ...flowSize(text) }, classes: n.unreachable ? 'unreach' : '' };
+    }),
+    ...flow.edges.map((e, i) => ({ data: { id: 'e' + i, source: e.from, target: e.to, kind: e.kind, label: e.label } })),
+  ];
+  cy = cytoscape({
+    container: $('graph'), elements, style: styleSheet(),
+    layout: { name: 'dagre', rankDir: 'TB', nodeSep: 30, rankSep: 36, fit: false, padding: 20 },
+  });
+  fitView();
+  cy.on('tap', 'node', (ev) => selectFlowNode(ev.target));
+  cy.on('dbltap', 'node', (ev) => {
+    const targets = flowTargets(ev.target.data());
+    if (targets.length === 1) enterFlow(targets[0].entry);
+  });
+  cy.on('tap', (ev) => { if (ev.target === cy) clearSelection(); });
+
+  const count = flow.nodes.filter((n) => n.kind !== 'start' && n.kind !== 'end').length;
+  setStat(`${entry.name}：文 ${count} 件`);
+  $('warnings').replaceChildren(...flow.warnings.map((w) => Object.assign(document.createElement('li'), { textContent: (w.line ? `${w.line}行目: ` : '') + w.message })));
+  updateCrumbs();
+  clearSelection();
+}
+
+// その文から、中に入れる関数（解決できた呼び出し先と、入れ子の関数）
+function flowTargets(d) {
+  const out = [];
+  for (const call of d.calls || []) {
+    for (const id of callTargets.get(call.offset) || []) {
+      const t = nodeById.get(id);
+      if (t && t.range) out.push({ label: `→ ${call.text}`, title: t.name, entry: { name: t.name, range: t.range, kind: t.kind } });
+    }
+  }
+  for (const nested of d.nested || []) {
+    out.push({ label: nested.label, title: `${nested.line}行目の関数`, entry: { name: nested.label, range: nested.range, kind: 'function' } });
+  }
+  return out;
+}
+
+function selectFlowNode(node) {
+  cy.elements().removeClass('sel hl dim');
+  node.addClass('sel');
+  node.connectedEdges().addClass('hl');
+  cy.elements().not(node.closedNeighborhood()).addClass('dim');
+  const d = node.data();
+  const info = $('info');
+  info.replaceChildren();
+  const head = document.createElement('div');
+  const nm = document.createElement('span');
+  nm.className = 'name';
+  nm.textContent = d.text.split('\n')[0];
+  head.append(nm, ' ', lineButton(d.line));
+  if (d.endLine > d.line) head.append(`〜${d.endLine}行`);
+  info.append(head);
+  const targets = flowTargets(d);
+  const callsUnresolved = (d.calls || []).filter((c) => !callTargets.has(c.offset));
+  if ((d.calls || []).length > 0 || (d.nested || []).length > 0) {
+    const row = document.createElement('div');
+    row.append('呼び出し・入れ子の関数: ');
+    for (const t of targets) row.append(enterButton(t.label, t.entry, t.title), ' ');
+    if (callsUnresolved.length > 0) {
+      const gray = document.createElement('span');
+      gray.style.color = 'var(--muted)';
+      gray.textContent = `（中に入れない: ${callsUnresolved.map((c) => c.text).join(', ')}${d.callsMore > 0 ? ` ほか ${d.callsMore} 件` : ''}）`;
+      row.append(gray);
+    }
+    info.append(row);
+  }
+  jumpToLine(d.line);
 }
 
 const gutter = $('gutter');
@@ -342,6 +563,7 @@ function jumpToLine(line) {
 
 // パーサは CDN から動的に読み込む。取得に失敗してもページが止まらず、理由を表示できるようにする
 let parse = null;
+const parseSource = (text) => parse(text, PARSER_OPTIONS);
 
 function showFailure(message) {
   setStat(message);
@@ -352,17 +574,25 @@ function showFailure(message) {
 
 function run() {
   updateGutter();
+  markedLine = null;
+  placeMark();
   if (!parse) return;
   try {
-    render(analyze(src.value, (s) => parse(s, PARSER_OPTIONS)));
+    const result = analyze(src.value, parseSource);
+    nodeById = new Map(result.nodes.map((n) => [n.id, n]));
+    callTargets = new Map(result.calls.map((c) => [c.offset, c.to]));
+    render(result);
   } catch (e) {
     showFailure(`解析に失敗しました: ${(e && e.message) || e}`);
   }
 }
 
 $('run').addEventListener('click', run);
-$('showExt').addEventListener('change', () => render(lastResult));
-$('fit').addEventListener('click', () => cy && cy.fit(undefined, 20));
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape' && trail.length > 0) goTo(trail.length - 1);
+});
+$('showExt').addEventListener('change', () => { if (trail.length === 0) render(lastResult); });
+$('fit').addEventListener('click', fitView);
 $('sample').addEventListener('click', () => { src.value = SAMPLE; run(); });
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => cy && cy.style(styleSheet()));
 
