@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fc from 'fast-check';
 import { parse as babelParse } from '@babel/parser';
-import { analyze, PARSER_OPTIONS, MAX_SOURCE_LENGTH, MAX_NODES, MAX_EXTERNAL_NODES, MAX_CALLEE_TEXT } from '../public/tools/call-graph-viewer/analyze.js';
+import { analyze, PARSER_OPTIONS, MAX_SOURCE_LENGTH, MAX_NODES, MAX_EXTERNAL_NODES, MAX_CALLEE_TEXT, MAX_EDGES, MAX_DEPTH } from '../public/tools/call-graph-viewer/analyze.js';
 
 const parse = (src) => babelParse(src, PARSER_OPTIONS);
 const run = (src, options) => analyze(src, parse, options);
@@ -285,4 +285,99 @@ test('生成したインスタンス経由の呼び出しが、そのまま復�
     assert.deepEqual(edgePairs(r), g.calls.map(([a, b]) => `fn${a}->Box.m${b}`).sort());
     assert.equal(r.nodes.filter((n) => n.kind === 'external').length, 0);
   }), { numRuns: 100 });
+});
+
+const wellFormed = (r) => {
+  assert.ok(Array.isArray(r.nodes) && Array.isArray(r.edges) && Array.isArray(r.warnings));
+  const ids = new Set(r.nodes.map((n) => n.id));
+  assert.equal(ids.size, r.nodes.length);
+  for (const e of r.edges) assert.ok(ids.has(e.from) && ids.has(e.to));
+};
+
+test('深くつながった式でも、スタックを溢れさせず、警告を返す', () => {
+  for (const src of ['x' + '.b()'.repeat(2000), 'a' + '.b'.repeat(10000)]) {
+    const r = run(src);
+    wellFormed(r);
+    assert.ok(r.warnings.some((w) => w.type === 'depth-limit'), src.slice(0, 20));
+  }
+});
+
+test('パーサ自身がスタックを溢れさせる入力でも、例外を投げず、警告を返す', () => {
+  const r = run('f('.repeat(3000) + ')'.repeat(3000));
+  wellFormed(r);
+  assert.ok(r.warnings.length > 0);
+});
+
+test('任意の深さの式でも、例外を投げず形の整った結果を返す', () => {
+  fc.assert(fc.property(fc.integer({ min: 1, max: 1500 }), fc.constantFrom('.b()', '.b', '[0]', '?.b()'), (n, unit) => {
+    const r = run('function f() { x' + unit.repeat(n) + '; }');
+    wellFormed(r);
+    assert.equal(r.nodes.filter((n2) => n2.kind !== 'external').length, 1);
+  }), { numRuns: 40 });
+});
+
+test('走査中の想定外の例外は、警告にして、それまでの結果を返す', () => {
+  const hostile = () => ({
+    program: { type: 'Program', body: [{ type: 'ExpressionStatement', get expression() { throw new Error('boom'); } }] },
+  });
+  const r = analyze('x', hostile);
+  assert.ok(r.warnings.some((w) => w.type === 'analyze-error' && w.message.includes('boom')));
+  wellFormed(r);
+});
+
+test('深さの上限より浅い式は、警告なしに解析する', () => {
+  const r = run('function f() { x' + '.b()'.repeat(Math.floor(MAX_DEPTH / 4)) + '; }');
+  assert.ok(!r.warnings.some((w) => w.type === 'depth-limit'));
+});
+
+test('同名の関数が大量にあっても、矢印の数は上限以内に収まる', () => {
+  const src = Array.from({ length: 500 }, () => 'function f() { f(); }').join('\n');
+  const r = run(src);
+  assert.ok(r.edges.length <= MAX_EDGES);
+  assert.equal(r.edges.length, MAX_EDGES);
+  assert.ok(r.warnings.some((w) => w.type === 'edge-limit'));
+  wellFormed(r);
+});
+
+test('矢印の上限に達しても、すでにある矢印には呼び出し行を足す', () => {
+  const r = run('function a() { b();\n b(); }\nfunction b() {}\nfunction c() { b(); }', { maxEdges: 1 });
+  assert.equal(r.edges.length, 1);
+  assert.deepEqual(r.edges[0].lines, [1, 2]);
+});
+
+test('矢印を失った外部ノードと (top-level) は、図に残さない', () => {
+  const r = run('function a() { b(); }\nfunction b() {}\nb();\nconsole.log(1);', { maxEdges: 1 });
+  assert.equal(r.edges.length, 1);
+  assert.deepEqual(r.nodes.map((n) => n.name).sort(), ['a', 'b']);
+  wellFormed(r);
+});
+
+test('maxEdges と options に不正な値を渡すと、既定の値になる', () => {
+  for (const bad of [0, -1, NaN, 1.5, '3', null, Infinity]) {
+    assert.equal(run('function a(){ a(); }', { maxEdges: bad }).edges.length, 1);
+  }
+  for (const bad of [null, 0, 'x', true, []]) {
+    assert.equal(run('function a(){ a(); }', bad).nodes.length, 1);
+  }
+});
+
+test('export default の名前のないクラスのメソッドを、ノードにする', () => {
+  const r = run('export default class { m() { helper(); } }\nfunction helper() {}');
+  assert.deepEqual(names(r).sort(), ['(default).m', 'helper']);
+  assert.deepEqual(edgePairs(r), ['(default).m->helper']);
+});
+
+test('名前のない export default の関数・アロー関数も、ノードにする', () => {
+  for (const decl of ['export default function () { helper(); }', 'export default () => helper();']) {
+    const r = run(decl + '\nfunction helper() {}');
+    assert.deepEqual(edgePairs(r), ['(default)->helper'], decl);
+    assert.ok(!names(r).includes('(top-level)'));
+  }
+});
+
+test('名前のないクラス式どうしで、this のメソッド呼び出しが混ざらない', () => {
+  const r = run('foo(class { a() { this.b(); } b() {} }, class { b() {} });');
+  const anon = r.nodes.filter((n) => /^\(anonymous@/.test(n.name));
+  assert.equal(anon.length, 3);
+  assert.equal(edgePairs(r).filter((e) => e.includes('anonymous') && e.includes('.a->')).length, 1);
 });
