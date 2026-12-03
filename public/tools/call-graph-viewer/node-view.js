@@ -19,9 +19,12 @@ function el(name, attrs = {}, text) {
   return e;
 }
 
-// handlers: { onSelect(id), onEnter(id), onBackground(), onPickVariable(nodeId) }（プルダウンの候補を選んだとき。ソースは書き換えない）
+// handlers: { onSelect(id), onEnter(id), onBackground(), onPickVariable(nodeId), onPickOption({ nodeId, slotId, option }) }
+//   onPickVariable: 閲覧のとき、プルダウンの候補を選んだ（定義するノードへ移動する。ソースは書き換えない）
+//   onPickOption: 編集のとき、プルダウンの候補を選んだ（その変数への差し替えを、呼び出し側が行う）
 export function createNodeView(container, handlers = {}) {
-  const { onSelect = () => {}, onEnter = () => {}, onBackground = () => {}, onPickVariable = () => {} } = handlers;
+  const { onSelect = () => {}, onEnter = () => {}, onBackground = () => {}, onPickVariable = () => {}, onPickOption = () => {} } = handlers;
+  let editing = false;
 
   const svg = el('svg', { class: 'nv', role: 'group' });
   const pattern = el('pattern', { id: 'nv-grid', width: 24, height: 24, patternUnits: 'userSpaceOnUse' });
@@ -49,7 +52,7 @@ export function createNodeView(container, handlers = {}) {
     menu.replaceChildren();
     const head = document.createElement('div');
     head.className = 'nv-menu-head';
-    head.textContent = '候補（選んでもソースは変わりません）';
+    head.textContent = editing ? '候補（選ぶと、ソースを書き換えます）' : '候補（選んでもソースは変わりません）';
     menu.append(head);
     for (const o of pin.options || []) {
       const b = document.createElement('button');
@@ -57,11 +60,15 @@ export function createNodeView(container, handlers = {}) {
       b.className = 'nv-menu-item';
       if (pin.variable && o.binding === pin.variable.binding) b.classList.add('current');
       b.textContent = `${o.name}${o.type ? `: ${o.type}` : ''}`;
-      b.title = o.node ? (o.kind === 'field' ? 'この名前に代入するノードへ移動' : 'この変数を定義するノードへ移動') : (o.kind === 'field' ? 'この関数の中に、代入するノードがありません' : '定義するノードがありません');
-      b.disabled = !o.node;
+      const swappable = editing && o.kind !== 'field' && pin.editable === true;
+      b.title = editing
+        ? (swappable ? 'この変数に差し替える' : 'この入力は、差し替えられません')
+        : o.node ? (o.kind === 'field' ? 'この名前に代入するノードへ移動' : 'この変数を定義するノードへ移動') : (o.kind === 'field' ? 'この関数の中に、代入するノードがありません' : '定義するノードがありません');
+      b.disabled = editing ? !swappable : !o.node;
       b.addEventListener('click', () => {
         closeMenu();
-        if (o.node) onPickVariable(o.node);
+        if (editing) onPickOption({ nodeId: String(pin.id).split(':d:in:')[0], slotId: String(pin.id).split(':d:in:')[1], option: o });
+        else if (o.node) onPickVariable(o.node);
       });
       menu.append(b);
     }
@@ -294,6 +301,13 @@ export function createNodeView(container, handlers = {}) {
   }
 
   // 変数の定義元の配線（kind: read）を、常に表示するか。表示しないときも、選んだノードの配線は表示する
+  // 編集のとき、プルダウンは、移動ではなく差し替えになる
+  function setEditing(on) {
+    editing = !!on;
+    svg.classList.toggle('nv-editing', editing);
+    closeMenu();
+  }
+
   function setReadsVisible(visible) {
     svg.classList.toggle('nv-show-reads', !!visible);
   }
@@ -308,5 +322,5 @@ export function createNodeView(container, handlers = {}) {
     svg.remove();
   }
 
-  return { render, select, fit, setReadsVisible, destroy, svg, getSelected: () => selected };
+  return { render, select, fit, setReadsVisible, setEditing, destroy, svg, getSelected: () => selected };
 }
