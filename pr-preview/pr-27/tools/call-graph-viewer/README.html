@@ -187,7 +187,7 @@
 <li>式の中の分岐（<code>?:</code>・<code>&amp;&amp;</code>・<code>||</code>・<code>??</code>）は、分けずに、その文の 1 ノードとして扱う</li>
 <li><code>await</code>・<code>yield</code> は、その文の一部として扱う（非同期の順序は表さない）</li>
 <li><code>return</code> と、<code>try</code> の外の <code>throw</code> は、実行の出口を持たない終端のノードで、終了ノードへはつながない（<code>return</code> の題は、戻り値の型の注釈があれば <code>return: number</code>）。<code>try</code> の中の <code>throw</code> は <code>catch</code> へつなぐ。呼び出しが投げる例外は、<code>try</code> から <code>catch</code> への 1 本の矢印で表す</li>
-<li><code>finally</code> は、正常終了と例外の経路だけにつなぐ。<code>return</code>・<code>break</code> が <code>finally</code> を通る経路は表さない</li>
+<li><code>finally</code> は、正常終了と例外の経路だけにつなぐ（<code>catch</code> がなく、例外だけが入るときは、<code>finally</code> の後ろへ進まず、外側の <code>try</code> へ例外を渡す）。<code>return</code>・<code>break</code> が <code>finally</code> を通る経路は表さない</li>
 <li>コールバックは、何回・どの順で呼ばれるかを表さない</li>
 <li>暗黙のコンストラクタと外部ノードは、本体がないので、中に入れない</li>
 <li>ノードは 500 件まで、構文のネストは深さ 200 まで。超えると警告し、超えた部分は表示しない</li>

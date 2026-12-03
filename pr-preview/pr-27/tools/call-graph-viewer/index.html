@@ -475,9 +475,20 @@ function enterFlow(entry) {
 }
 
 function goTo(depth) {
+  const wasStale = stale;
+  // 編集後は、上の階層の範囲がずれているので、全体に戻るときだけ受け付ける
+  if (wasStale && depth > 0) {
+    notice('ソースを編集したため、「全体」に戻って「解析」で更新してください');
+    return;
+  }
   trail = trail.slice(0, depth);
   if (trail.length === 0) {
     render(lastResult);
+    // render が古い印を消すので、元に戻す
+    if (wasStale) {
+      stale = true;
+      showStat();
+    }
     return;
   }
   const entry = trail[trail.length - 1];
@@ -547,9 +558,9 @@ function enterFromFlowNode(d) {
 function flowTargets(d) {
   const out = [];
   for (const call of d.calls || []) {
-    for (const id of callTargets.get(call.offset) || []) {
+    for (const id of callTargets.get(call.callId) || []) {
       const t = nodeById.get(id);
-      if (t && t.range) out.push({ label: `→ ${call.text}`, title: t.name, offset: call.offset, entry: { name: t.name, range: t.range, kind: t.kind } });
+      if (t && t.range) out.push({ label: `→ ${call.text}`, title: t.name, callId: call.callId, entry: { name: t.name, range: t.range, kind: t.kind } });
     }
   }
   for (const nested of d.nested || []) {
@@ -577,8 +588,8 @@ function selectFlowNode(d) {
     info.append(vars);
   }
   const targets = flowTargets(d);
-  const enterable = new Set(targets.map((t) => t.offset));
-  const callsUnresolved = (d.calls || []).filter((c) => !enterable.has(c.offset));
+  const enterable = new Set(targets.map((t) => t.callId));
+  const callsUnresolved = (d.calls || []).filter((c) => !enterable.has(c.callId));
   if (targets.length > 0 || callsUnresolved.length > 0) {
     const row = document.createElement('div');
     row.append('呼び出し・入れ子の関数: ');
@@ -623,7 +634,7 @@ src.addEventListener('input', () => {
   updateGutter();
   markedLine = null;
   placeMark();
-  if (cy) {
+  if (cy || nodeView) {
     stale = true;
     showStat();
   }
@@ -686,7 +697,7 @@ function run() {
   try {
     const result = analyze(src.value, parseSource);
     nodeById = new Map(result.nodes.map((n) => [n.id, n]));
-    callTargets = new Map(result.calls.map((c) => [c.offset, c.to]));
+    callTargets = new Map(result.calls.map((c) => [c.callId, c.to]));
     render(result);
   } catch (e) {
     showFailure(`解析に失敗しました: ${(e && e.message) || e}`);
@@ -698,7 +709,10 @@ $('run').addEventListener('click', () => {
   showPane('graph');
 });
 document.addEventListener('keydown', (ev) => {
-  if (ev.key === 'Escape' && trail.length > 0) goTo(trail.length - 1);
+  if (ev.key !== 'Escape' || ev.isComposing || trail.length === 0) return;
+  // 文字入力中の Esc は、入力のものなので、図を戻さない
+  if (ev.target instanceof Element && ev.target.closest('textarea, input, select')) return;
+  goTo(trail.length - 1);
 });
 $('showExt').addEventListener('change', () => { if (trail.length === 0) render(lastResult); });
 $('showData').addEventListener('change', () => { if (nodeView) nodeView.setReadsVisible($('showData').checked); });

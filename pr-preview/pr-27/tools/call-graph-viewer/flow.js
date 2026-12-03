@@ -1,6 +1,6 @@
 // 関数（または (top-level)）の本体から、1 操作 = 1 ノードの制御フローを作る。DOM にもパーサにも依存しない。
 // 呼び出し・生成は、評価順に独立したノードにし、結果を配線でつなぐ。変数の宣言・代入は、専用のノードにする
-import { childNodes, calleeText } from './ast-util.js';
+import { childNodes, calleeText, callKey } from './ast-util.js';
 import { typeFromText, typeOfExpr, collectFieldTypes, qualifiedBuiltinName, isBuiltinType as isBuiltinTypeName } from './types.js';
 import { normalizeLineBreaks } from './normalize.js';
 import { MAX_SOURCE_LENGTH } from './analyze.js';
@@ -362,7 +362,7 @@ export function buildFlow(source, parse, range, options = {}) {
         continue;
       }
       if (CALL_TYPES.has(n.type)) {
-        calls.push({ text: calleeText(src, n).display, offset: n.callee && Number.isInteger(n.callee.start) ? n.callee.start : n.start });
+        calls.push({ text: calleeText(src, n).display, offset: n.callee && Number.isInteger(n.callee.start) ? n.callee.start : n.start, callId: callKey(n) });
       }
       const kids = [...childNodes(n)];
       for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]);
@@ -483,7 +483,7 @@ export function buildFlow(source, parse, range, options = {}) {
     if (op.kind === 'closure') specs.push({ role: '捕獲', expr: op.node, optional: true, capture: true, direct: [] });
     const info = makeInfo(specs, {
       result: { type: op.kind === 'new' ? opName(op) : op.resultType || null },
-      selfCall: isCall(op) ? { text: calleeText(src, op.node).display, offset: callee && Number.isInteger(callee.start) ? callee.start : op.node.start } : null,
+      selfCall: isCall(op) ? { text: calleeText(src, op.node).display, offset: callee && Number.isInteger(callee.start) ? callee.start : op.node.start, callId: callKey(op.node) } : null,
       meta: { title: typedMethodTitle(op), awaited: !!op.awaitNode },
     });
     if (op.kind === 'closure') info.outputs = [{ id: 'r', name: '関数', type: null, binding: null, special: 'result' }];
@@ -649,8 +649,9 @@ export function buildFlow(source, parse, range, options = {}) {
         return preds;
       case 'LabeledStatement': {
         const body = node.body;
-        if (LOOP_TYPES.has(body.type) || body.type === 'SwitchStatement') return stmt(body, preds, depth + 1, [...labels, node.label.name]);
-        const frame = { kind: 'label', labels: [...labels, node.label.name], breaks: [], continues: [] };
+        const allLabels = [...labels, node.label.name];
+        if (LOOP_TYPES.has(body.type) || body.type === 'SwitchStatement' || body.type === 'LabeledStatement') return stmt(body, preds, depth + 1, allLabels);
+        const frame = { kind: 'label', labels: allLabels, breaks: [], continues: [] };
         frames.push(frame);
         const out = stmt(body, preds, depth + 1);
         frames.pop();
@@ -793,7 +794,13 @@ export function buildFlow(source, parse, range, options = {}) {
           const fin = addNode('finally', 'finally', node.finalizer, { ...noInfo, title: 'finally' }, [...after, ...(node.handler ? [] : frame.throws)]);
           if (fin) {
             fin.dataPreds = [t.id, ...blockIds, ...(catchId ? [catchId] : []), ...handlerIds];
-            after = stmt(node.finalizer, [{ from: fin.id }], depth + 1);
+            const finOut = stmt(node.finalizer, [{ from: fin.id }], depth + 1);
+            // 正常に終わる経路が無く、throw だけが finally に入るなら、finally の後ろへは進まず、外側の try へ例外を渡す
+            if (!node.handler && after.length === 0 && frame.throws.length > 0) {
+              const outer = findTryFrame();
+              if (outer) for (const p of finOut) outer.throws.push({ from: p.from, kind: 'exception', label: '例外' });
+              after = [];
+            } else after = finOut;
           }
         }
         return after;
