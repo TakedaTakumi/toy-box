@@ -59,7 +59,7 @@ export const wirePath = (x1, y1, x2, y2) => wireCurve(x1, y1, x2, y2).d;
 
 // ヘッダの文言：種類（と、名前・演算子）。コードの文面は、ノードの入出力のピンが表す
 function headerOf(node) {
-  const title = clipLabel(str(node.title), 18);
+  const title = clipLabel(str(node.title), 24);
   const op = str(node.op);
   switch (node.kind) {
     case 'new':

@@ -1,6 +1,7 @@
 // 関数（または (top-level)）の本体から、1 操作 = 1 ノードの制御フローを作る。DOM にもパーサにも依存しない。
 // 呼び出し・生成は、評価順に独立したノードにし、結果を配線でつなぐ。変数の宣言・代入は、専用のノードにする
 import { childNodes, calleeText } from './ast-util.js';
+import { typeFromText, typeOfExpr, collectFieldTypes, qualifiedBuiltinName, isBuiltinType as isBuiltinTypeName } from './types.js';
 import { normalizeLineBreaks } from './normalize.js';
 import { MAX_SOURCE_LENGTH } from './analyze.js';
 import {
@@ -31,8 +32,8 @@ const MEMBER_FIELD_TYPES = new Set(['ClassProperty', 'ClassPrivateProperty', 'Cl
 
 const memberName = (key) => (!key ? null : key.type === 'Identifier' ? key.name : key.type === 'PrivateName' && key.id ? `#${key.id.name}` : null);
 
-// target を含む、最も内側のクラスの、フィールド名（宣言したものと、this.名前 として使われているもの。メソッド名は除く）
-function classFieldNames(program, target) {
+// target を含む、最も内側のクラス
+function enclosingClass(program, target) {
   let cls = null;
   const stack = [program];
   while (stack.length) {
@@ -41,6 +42,11 @@ function classFieldNames(program, target) {
     if ((n.type === 'ClassDeclaration' || n.type === 'ClassExpression') && n.start <= target.start && n.end >= target.end && (!cls || n.start >= cls.start)) cls = n;
     for (const c of childNodes(n)) stack.push(c);
   }
+  return cls;
+}
+
+// クラスのフィールド名（宣言したものと、this.名前 として使われているもの。メソッド名は除く）
+function classFieldNames(cls) {
   if (!cls || !cls.body) return [];
   const members = cls.body.body || [];
   const methods = new Set();
@@ -125,6 +131,15 @@ export function buildFlow(source, parse, range, options = {}) {
   // --- 変数（スコープ）---
   const binder = createBinder();
   let scope = new Scope(null, true);
+  // target を含むクラスと、そのフィールドの型（this.items.push の受け手の型を求める）
+  let cls = null;
+  try {
+    cls = target.type === 'Program' ? null : enclosingClass(file.program, target);
+  } catch (e) {
+    warnings.push({ type: 'flow-error', message: `クラスの特定に失敗しました: ${String((e && e.message) || e)}` });
+  }
+  const className = cls && cls.id && cls.id.name ? cls.id.name : null;
+  const fieldTypes = cls ? collectFieldTypes(cls, className) : new Map();
   const typeOf = (id) => (id && id.typeAnnotation && id.typeAnnotation.typeAnnotation ? clip(slice(id.typeAnnotation.typeAnnotation), 24) : null);
   const inferType = (init) => {
     if (!init) return null;
@@ -298,6 +313,22 @@ export function buildFlow(source, parse, range, options = {}) {
     return `‹${op.kind === 'new' ? 'new ' : ''}${op.kind === 'binop' || op.kind === 'unop' ? clip(slice(op.node), 16) : opName(op)}›`;
   };
   const isCall = (op) => CALL_KINDS.has(op.kind);
+  // メソッド実行のヘッダ用の名前。受け手の型が分かれば、型つき（Cart.add・Array.push）。組み込みの型は、表にあるメソッドだけ
+  const typedMethodTitle = (op) => {
+    const c = op.callee;
+    const name = opName(op);
+    if (op.kind !== 'method' || c.computed || c.property.type === 'PrivateName') return name;
+    const type = typeOfExpr(c.object, {
+      className,
+      varType: (n) => {
+        const b = scope.lookup(n);
+        return b ? typeFromText(b.type) : null;
+      },
+      fieldType: (n) => fieldTypes.get(n) || null,
+    });
+    if (!type) return name;
+    return isBuiltinTypeName(type) ? qualifiedBuiltinName(type, name) || name : `${type}.${name}`;
+  };
   const closureName = (fn) => (fn.id && fn.id.name ? fn.id.name : `ƒ (${lineOf(fn)}行目)`);
 
   // 式のソースを、取り出した操作の跡に目印（‹total›）を置いたテキストにする
@@ -455,7 +486,7 @@ export function buildFlow(source, parse, range, options = {}) {
     const info = makeInfo(specs, {
       result: { type: op.kind === 'new' ? opName(op) : op.resultType || null },
       selfCall: isCall(op) ? { text: calleeText(src, op.node).display, offset: callee && Number.isInteger(callee.start) ? callee.start : op.node.start } : null,
-      meta: { title: opName(op), awaited: !!op.awaitNode },
+      meta: { title: typedMethodTitle(op), awaited: !!op.awaitNode },
     });
     if (op.kind === 'closure') info.outputs = [{ id: 'r', name: '関数', type: null, binding: null, special: 'result' }];
     if (op.kind === 'prop') {
@@ -858,7 +889,7 @@ export function buildFlow(source, parse, range, options = {}) {
     for (const n of nodes) if (n.kind === 'setprop' && n.field && !writers.has(n.field)) writers.set(n.field, n.id);
     let classFields = [];
     try {
-      classFields = target.type === 'Program' ? [] : classFieldNames(file.program, target);
+      classFields = classFieldNames(cls);
     } catch (e) {
       warnings.push({ type: 'flow-error', message: `フィールドの一覧を作れませんでした: ${String((e && e.message) || e)}` });
     }

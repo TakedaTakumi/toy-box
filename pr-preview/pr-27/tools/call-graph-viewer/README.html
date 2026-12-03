@@ -60,7 +60,7 @@
 <td>インスタンス（型 <code>Cart</code>）</td>
 </tr>
 <tr>
-<td><strong>メソッド実行</strong>：<code>c.add(x)</code>（青）</td>
+<td><strong>メソッド実行</strong>：<code>c.add(x)</code>（青。ヘッダは、受け手の型が分かれば <code>Cart.add</code>・<code>Array.push</code> のように型つき）</td>
 <td><strong>対象 ▾</strong>、引数</td>
 <td>戻り値</td>
 </tr>
@@ -158,7 +158,8 @@
 <li>呼び出しの解決：型チェッカーを使わない<strong>名前と簡易な型の追跡</strong><ul>
 <li><code>foo()</code> は関数 <code>foo</code> に、<code>this.bar()</code> は同じクラスの <code>bar</code> に、<code>Cls.baz()</code> は <code>Cls.baz</code> に接続する</li>
 <li><code>this</code> は、クラスのメソッド・クラスプロパティの関数・アロー関数でだけ、同じクラスを指すとみなす。<code>function</code> 式、オブジェクトリテラルのメソッド、入れ子の関数宣言の中の <code>this.m()</code> は接続しない</li>
-<li><code>x.m()</code> は、<code>x</code> の型が分かれば <code>Type.m</code> に接続する。型は <code>const x = new Type()</code>、型注釈（<code>const x: Type</code>、引数 <code>(x: Type)</code>、<code>Type&lt;T&gt;</code> は <code>Type</code> として扱う）から拾う</li>
+<li><code>x.m()</code> は、<code>x</code> の型が分かれば <code>Type.m</code> に接続する。型は、<code>new Type()</code>・リテラル（<code>[]</code>・文字列・数値）・型注釈（<code>const x: Type</code>、引数 <code>(x: Type)</code>、<code>number[]</code> と <code>Array&lt;T&gt;</code> は <code>Array</code>、<code>string</code> は <code>String</code>、<code>Type&lt;T&gt;</code> は <code>Type</code>、<code>Type | null</code> は <code>Type</code>）・クラスのフィールド（宣言の型注釈・初期値・コンストラクタの引数プロパティや <code>this.x = …</code>）・組み込みメソッドの戻り値（<code>xs.map(f)</code> は <code>Array</code>、<code>s.trim()</code> は <code>String</code>）から拾う。<code>this.cart.add()</code> のように、フィールド経由の呼び出しも、型が分かれば接続する</li>
+<li>型を追えない外部の呼び出しも、受け手の型が組み込みの型（Array・String・Map・Set・Promise・Number・RegExp・Date）なら、型つきの名前（<code>Array.push</code>・<code>String.trim</code>）で表示する。<code>this.items.push</code> と <code>xs.push</code> は、<code>Array.push</code> の 1 ノードにまとまる。表にないメソッドや、型が分からない受け手は、式の文面のまま</li>
 <li>トップレベルでの呼び出しは <code>(top-level)</code> ノードから出る</li>
 </ul>
 </li>
@@ -194,8 +195,8 @@
 </ul>
 <h2>既知の限界</h2>
 <ul>
-<li>型を追えない呼び出しは接続しない。戻り値の型、配列の要素、<code>this.x</code> のプロパティ、ユニオン型・修飾名の型注釈などが該当する</li>
-<li>接続しなかった呼び出し（<code>this.items.push</code>、<code>console.log</code> など）は、呼び出し式ごとの<strong>外部ノード</strong>（点線）として表示する<ul>
+<li>型を追えない呼び出しは接続しない。ユーザー定義の関数の戻り値の型、配列の要素の型、<code>this</code> 以外のオブジェクトのプロパティ、複数の型のユニオン・修飾名の型注釈などが該当する。型は、型チェッカーではなく軽量な推論（<code>types.js</code>）で求めるので、<code>any</code> や、複雑な型の演算は、分からないものとして扱う</li>
+<li>接続しなかった呼び出し（<code>Array.push</code>、<code>console.log</code> など）は、呼び出し式（組み込みの型は、型つきの名前）ごとの<strong>外部ノード</strong>（点線）として表示する<ul>
 <li>同じ呼び出し式は、呼び出し元が違っても1つのノードにまとめる。矢印のクリックで、呼び出し行へ飛べる</li>
 <li>「外部の呼び出しを表示」のチェックで、表示を切り替えられる</li>
 <li>ノードが増えすぎないよう、呼び出し回数の多い100件までを表示する。全体の件数は警告に出す</li>
@@ -220,6 +221,7 @@
 <li><code>flow.js</code>：関数の制御フローを作る（DOM に依存しない。<code>tests/call-graph-flow.test.mjs</code> でテスト）</li>
 <li><code>node-layout.js</code>：制御フローから、ノードの大きさ・ピン・配線の座標を求める。配置は、外から渡す関数（dagre）に任せ、失敗しても単純な並べ方で続ける（DOM に依存しない。<code>tests/call-graph-node-layout.test.mjs</code> でテスト）</li>
 <li><code>node-view.js</code>：ノードエディタ風の図を SVG で描き、パン・ズーム・選択を扱う</li>
+<li><code>types.js</code>：式・変数・フィールドの型の軽量な推論と、組み込みメソッドの表（DOM に依存しない。<code>tests/call-graph-types.test.mjs</code> でテスト）</li>
 <li><code>ast-util.js</code>・<code>normalize.js</code>：解析と制御フローで共有する、AST の走査・呼び出し式の表示名・改行の正規化</li>
 <li><code>lines.js</code>：行数と各行の位置を求める（画面の行番号とジャンプ用。<code>tests/call-graph-view.test.mjs</code> でテスト）</li>
 <li><code>graph-view.js</code>：外部ノードの表示切替と、矢印の呼び出し行の巡回（DOM に依存しない。同じテストファイルでテスト）</li>
