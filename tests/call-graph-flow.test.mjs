@@ -625,3 +625,55 @@ test('入れ子の配列・オブジェクトでも、リテラルの数だけ�
     for (const w of flow.dataWires.filter((x) => x.kind === 'value')) assert.ok(index.get(w.from.node) < index.get(w.to.node));
   }), { numRuns: 150 });
 });
+
+// --- this.フィールドの読み出し ---
+const CART = 'class Cart {\n  constructor() { this.items = []; this.rate = 0.1; }\n  add(p) { this.items.push(p); this.log(p); }\n  total() { return sum(this.items) * tax(this.rate); }\n  reset() { this.items = []; use(this.items); this.rate += 1; }\n  log(m) {}\n}';
+
+test('this.名前 の読み出しは、フィールドのノードになり、ほかのノードの入力につながる。候補は、クラスのフィールド', () => {
+  const add = flowOf(CART, 'Cart.add').flow;
+  assert.deepEqual(kinds(add), ['start', 'prop', 'method', 'method', 'end']);
+  const prop = add.nodes[1];
+  assert.equal(prop.title, 'items');
+  assert.deepEqual(prop.inputs.map((i) => [i.role, i.text, i.variable.name]), [['フィールド', 'items', 'items']]);
+  assert.deepEqual(prop.inputs[0].options.map((o) => o.name), ['items', 'rate']);
+  assert.deepEqual(prop.outputs.map((o) => [o.name, o.special]), [['items', 'result']]);
+  assert.equal(add.nodes[2].inputs[0].text, '‹items›');
+  assert.deepEqual(valueWires(add), ['this.items->this.items.push(p);']);
+  // this.log(p) の this は、読み出しではない
+  assert.equal(add.nodes[3].inputs[0].text, 'this');
+
+  const total = flowOf(CART, 'Cart.total').flow;
+  assert.deepEqual(total.nodes.slice(1, -2).map((n) => n.kind + ':' + n.title), ['prop:items', 'func:sum', 'prop:rate', 'func:tax', 'binop:*']);
+  checkInvariants(total);
+});
+
+test('this.名前 への代入・更新は、読み出しのノードにしない。プルダウンの候補は、同じ関数の中の代入ノードを指す', () => {
+  const ctor = flowOf(CART, 'Cart.constructor').flow;
+  assert.deepEqual(kinds(ctor), ['start', 'array', 'setprop', 'setprop', 'end']);
+  assert.deepEqual(ctor.nodes.filter((n) => n.kind === 'setprop').map((n) => n.field), ['items', 'rate']);
+  const reset = flowOf(CART, 'Cart.reset').flow;
+  assert.deepEqual(kinds(reset), ['start', 'array', 'setprop', 'prop', 'func', 'setprop', 'end']);
+  const prop = reset.nodes.find((n) => n.kind === 'prop');
+  const setItems = reset.nodes.find((n) => n.kind === 'setprop' && n.field === 'items');
+  assert.deepEqual(prop.inputs[0].options.map((o) => [o.name, o.node]), [['items', setItems.id], ['rate', reset.nodes.find((n) => n.field === 'rate').id]]);
+  assert.deepEqual(kinds(flowOf('class A { m() { this.n++; this.n--; delete this.n; } }', 'A.m').flow), ['start', 'update', 'update', 'expr', 'end']);
+});
+
+test('this.名前 は、実行されないことがある場所と、クラスの外でも、扱いが決まっている', () => {
+  assert.deepEqual(kinds(flowOf('class A { m(a) { return a && this.x; } }', 'A.m').flow), ['start', 'jump', 'end']);
+  const outside = flowOf('function f() { return this.x; }', 'f').flow;
+  assert.deepEqual(kinds(outside), ['start', 'prop', 'jump', 'end']);
+  assert.deepEqual(outside.nodes[1].inputs[0].options.map((o) => o.name), ['x']);
+  assert.deepEqual(kinds(flowOf('class A { m() { return this.a.b + this[k]; } }', 'A.m').flow), ['start', 'prop', 'binop', 'jump', 'end']);
+});
+
+test('this.F の読み出しだけがフィールドのノードになる（ランダムな文の並び）', () => {
+  const stmt = fc.tuple(fc.constantFrom('read', 'write', 'inc', 'addAssign', 'call'), fc.constantFrom('a', 'b', 'c'));
+  fc.assert(fc.property(fc.array(stmt, { maxLength: 12 }), (list) => {
+    const body = list.map(([k, f]) => ({ read: `use(this.${f});`, write: `this.${f} = 1;`, inc: `this.${f}++;`, addAssign: `this.${f} += 2;`, call: `this.${f}();` })[k]).join(' ');
+    const { flow } = flowOf(`class A { m() { ${body} } }`, 'A.m');
+    checkInvariants(flow);
+    assert.equal(flow.nodes.filter((n) => n.kind === 'prop').length, list.filter(([k]) => k === 'read').length);
+    assert.equal(flow.nodes.filter((n) => n.kind === 'setprop' || n.kind === 'update').length, list.filter(([k]) => k === 'write' || k === 'inc' || k === 'addAssign').length);
+  }), { numRuns: 150 });
+});

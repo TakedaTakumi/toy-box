@@ -14,7 +14,7 @@ export const MAX_CALL_ROWS = 4;
 export const MAX_ARG_ROWS = 4;
 
 const HEADERS = {
-  start: '開始', end: '終了', new: '生成', method: 'メソッド', func: '関数', binop: '演算', unop: '単項演算', array: '配列', object: 'オブジェクト', declare: '変数宣言', assign: '代入', update: '更新', setprop: 'プロパティ代入',
+  start: '開始', end: '終了', new: '生成', method: 'メソッド', func: '関数', binop: '演算', unop: '単項演算', array: '配列', object: 'オブジェクト', prop: 'フィールド', declare: '変数宣言', assign: '代入', update: '更新', setprop: 'プロパティ代入',
   expr: '式', class: 'クラス', import: 'import', nested: '関数宣言', branch: '分岐', loop: 'ループ', jump: '移動', try: 'try', catch: 'catch', finally: 'finally', case: 'case',
 };
 const EDGE_RANK = { true: 0, false: 1, next: 2, fallthrough: 3, loop: 4, exception: 5 };
@@ -72,6 +72,8 @@ function headerOf(node) {
     case 'array':
     case 'object':
       return HEADERS[node.kind];
+    case 'prop':
+      return `${HEADERS[node.kind]}: ${title}`;
     case 'declare':
       return `変数宣言${op ? ' ' + op : ''}`;
     case 'assign':
@@ -123,7 +125,11 @@ function draft(node, groups) {
   if (node.kind !== 'start') left.push({ type: 'exec' });
   for (const i of inputs) {
     const variable = isObj(i.variable) && typeof i.variable.binding === 'string' ? { name: str(i.variable.name), binding: i.variable.binding } : null;
-    left.push({ type: 'data', slotId: i.id, label: variable ? clipLabel(`${str(i.role)} ▾ ${variable.name}`, 28) : slotLabel(i), variable });
+    // フィールドのプルダウンは、候補をスロットが持つ（変数のように、スコープから求めない）
+    const fieldOptions = variable && Array.isArray(i.options)
+      ? i.options.filter(isObj).map((o) => ({ binding: `field:${str(o.name)}`, name: str(o.name), type: '', kind: 'field', node: typeof o.node === 'string' ? o.node : null }))
+      : null;
+    left.push({ type: 'data', slotId: i.id, label: variable ? clipLabel(`${str(i.role)} ▾ ${variable.name}`, 28) : slotLabel(i), variable, fieldOptions });
   }
   const right = groups.map((g) => ({ type: 'exec', key: g.key, kind: g.kind, label: g.label }));
   for (const o of outputs) right.push({ type: 'data', outId: o.id, label: outLabel(o), binding: typeof o.binding === 'string' ? o.binding : null, special: str(o.special) });
@@ -264,8 +270,8 @@ export function layoutNodes(flow, layoutFn) {
       inPin: leftExec ? { id: `${n.id}:in`, ...at(leftExec) } : null,
       outPins: d.right.filter((p) => p.type === 'exec').map((p) => ({ id: `${n.id}:out:${p.key}`, ...at(p) })),
       dataIn: (() => {
-        const options = d.left.some((p) => p.type === 'data' && p.variable) ? optionsOf(n) : [];
-        return d.left.filter((p) => p.type === 'data').map((p) => ({ id: `${n.id}:d:in:${p.slotId}`, ...at(p), dropdown: !!p.variable, ...(p.variable ? { variable: p.variable, options } : {}) }));
+        const options = d.left.some((p) => p.type === 'data' && p.variable && !p.fieldOptions) ? optionsOf(n) : [];
+        return d.left.filter((p) => p.type === 'data').map((p) => ({ id: `${n.id}:d:in:${p.slotId}`, ...at(p), dropdown: !!p.variable, ...(p.variable ? { variable: p.variable, options: p.fieldOptions || options } : {}) }));
       })(),
       dataOut: d.right.filter((p) => p.type === 'data').map((p) => ({ id: `${n.id}:d:out:${p.outId}`, ...at(p) })),
       bodyLines: d.bodyLines.map(at),

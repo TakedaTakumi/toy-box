@@ -343,3 +343,26 @@ test('変数のピンが多いノードでも、行と幅が、ピンとラベ�
 test('後ろ向きの変数の配線は、実行の配線より、小さく回り込む', () => {
   assert.ok(wireCurve(100, 0, 0, 50, true).points[1][1] < wireCurve(100, 0, 0, 50).points[1][1]);
 });
+
+test('演算・配列・オブジェクトのノードは、種類ごとのヘッダと、要素ごとの入力ピンを持つ', () => {
+  const m = layoutNodes(flowOf('function f(a, b) { const v = [a + 1, !b, { k: a }]; }'), dagreLayout);
+  assert.deepEqual(m.nodes.map((n) => n.header), ['開始', '演算: +', '単項演算: !', 'オブジェクト', '配列', '変数宣言 const', '終了']);
+  const arr = m.nodes.find((n) => n.header === '配列');
+  assert.deepEqual(arr.dataIn.map((p) => p.label), ['要素: ‹a + 1›', '要素: ‹!b›', '要素: ‹{…}›']);
+  assert.deepEqual(arr.dataOut.map((p) => p.label), ['戻り値: Array']);
+  checkModel(m);
+  checkNoOverlap(m);
+});
+
+test('フィールドのノードは、フィールドのプルダウンを持ち、候補は、代入するノードを指す（無ければ選べない）', () => {
+  const src = 'class A {\n  reset() { this.items = []; use(this.items); }\n  other() { return this.rate + this.items.length; }\n}';
+  const r = analyze(src, parse);
+  const flow = buildFlow(src, parse, r.nodes.find((n) => n.name === 'A.reset').range);
+  const m = layoutNodes(flow, dagreLayout);
+  const prop = m.nodes.find((n) => n.header === 'フィールド: items');
+  const pin = prop.dataIn[0];
+  assert.deepEqual([pin.label, pin.dropdown], ['フィールド ▾ items', true]);
+  assert.deepEqual(pin.options.map((o) => [o.name, o.kind, o.node]), [['items', 'field', m.nodes.find((n) => n.header === 'プロパティ代入: items').id], ['rate', 'field', null]]);
+  assert.equal(pin.variable.binding, 'field:items');
+  checkModel(m);
+});
