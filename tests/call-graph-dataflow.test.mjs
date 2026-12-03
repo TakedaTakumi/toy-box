@@ -35,8 +35,8 @@ test('関数の引数は、開始ノードの出力になり、読む文につ�
   const flow = flowOf('function f(x, y) { return x + y; }');
   assert.deepEqual(flow.nodes[0].outputs.map((o) => o.name), ['x', 'y']);
   assert.deepEqual(wires(flow), [
-    'x: 開始.x -> return x + y;.値',
-    'y: 開始.y -> return x + y;.値',
+    'x: 開始.x -> x + y.左辺',
+    'y: 開始.y -> x + y.右辺',
     '戻り値: return x + y;.戻り値 -> 終了.戻り値',
   ]);
 });
@@ -75,13 +75,13 @@ test('for 文は、初期化・条件・更新が、別のノードになり、�
   const flow = flowOf('function f(n) { for (let i = 0; i < n; i++) { use(i); } }');
   const w = dataOnly(flow);
   const head = 'for (let i = 0; i < n; i++)';
-  assert.deepEqual(flow.nodes.map((x) => x.label), ['開始', 'let i = 0', head, 'use(i);', 'i++', '終了']);
-  assert.ok(w.includes(`i: let i = 0.i -> ${head}.条件`));
-  assert.ok(w.includes(`i: i++.i -> ${head}.条件`));
+  assert.deepEqual(flow.nodes.map((x) => x.label), ['開始', 'let i = 0', 'i < n', head, 'use(i);', 'i++', '終了']);
+  assert.ok(w.includes('i: let i = 0.i -> i < n.左辺'));
+  assert.ok(w.includes('i: i++.i -> i < n.左辺'));
   assert.ok(w.includes('i: let i = 0.i -> use(i);.引数:i'));
   assert.ok(w.includes('i: i++.i -> use(i);.引数:i'));
   assert.ok(w.includes('i: let i = 0.i -> i++.対象:i'));
-  assert.ok(w.includes(`n: 開始.n -> ${head}.条件`));
+  assert.ok(w.includes('n: 開始.n -> i < n.右辺'));
 });
 
 test('ブロックの中で宣言した同名の変数は、外側の変数を隠す', () => {
@@ -177,7 +177,7 @@ test('throw の式と、return のない式本体のアロー関数', () => {
   const flow = flowOf('function f(e) { throw e; }');
   assert.deepEqual(wires(flow), ['e: 開始.e -> throw e;.例外']);
   const arrow = flowOf('const f = (a, b) => a * b;');
-  assert.deepEqual(wires(arrow), ['a: 開始.a -> return a * b.値', 'b: 開始.b -> return a * b.値', '戻り値: return a * b.戻り値 -> 終了.戻り値']);
+  assert.deepEqual(wires(arrow), ['a: 開始.a -> a * b.左辺', 'b: 開始.b -> a * b.右辺', '戻り値: return a * b.戻り値 -> 終了.戻り値']);
 });
 
 test('トップレベルの変数も、流れを追える', () => {
@@ -190,19 +190,19 @@ test('トップレベルの変数も、流れを追える', () => {
 
 test('メソッド実行は、対象と引数ごとに、入力スロットを持つ。識別子そのものの入力は、プルダウンになる', () => {
   const flow = flowOf('function f(o, a, b) { o.run(a, b + 1); }');
-  const n = flow.nodes[1];
+  const n = flow.nodes[2];
   assert.equal(n.kind, 'method');
   assert.equal(n.title, 'run');
-  assert.deepEqual(n.inputs.map((i) => `${i.role}:${i.text}`), ['対象:o', '引数:a', '引数:b + 1']);
+  assert.deepEqual(n.inputs.map((i) => `${i.role}:${i.text}`), ['対象:o', '引数:a', '引数:‹b + 1›']);
   assert.deepEqual(n.inputs.map((i) => i.variable && i.variable.name), ['o', 'a', undefined]);
-  assert.deepEqual(n.inputs.map((i) => i.reads.map((r) => r.name)), [['o'], ['a'], ['b']]);
+  assert.deepEqual(n.inputs.map((i) => i.reads.map((r) => r.name)), [['o'], ['a'], []]);
   assert.deepEqual(n.outputs.map((o) => o.special), ['result']);
 });
 
 test('呼び出し以外の式（条件・代入の値など）に含まれる識別子は、式のテキストのまま、読み出しとして追う', () => {
-  const flow = flowOf('function f(x, limit) { if (x > limit) { a(); } }');
+  const flow = flowOf('function f(x, limit) { if (x && limit) { a(); } }');
   const cond = flow.nodes.find((n) => n.kind === 'branch');
-  assert.equal(cond.inputs[0].text, 'x > limit');
+  assert.equal(cond.inputs[0].text, 'x && limit');
   assert.equal(cond.inputs[0].variable, undefined);
   assert.deepEqual(cond.inputs[0].reads.map((r) => r.name), ['x', 'limit']);
 });

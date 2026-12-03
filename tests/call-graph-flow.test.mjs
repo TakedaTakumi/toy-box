@@ -66,7 +66,7 @@ test('else のない if は、いいえが次の文につながる。else if は
   const { flow } = flowOf('function f(x) { if (x) a(); b(); }', 'f');
   has(flow, 'if (x)->b();[false:いいえ]');
   const c = flowOf('function f(x) { if (x === 1) a(); else if (x === 2) b(); else c(); }', 'f').flow;
-  has(c, 'if (x === 1)->if (x === 2)[false:いいえ]');
+  has(c, 'if (x === 1)->x === 2[false:いいえ]');
   has(c, 'if (x === 2)->c();[false:いいえ]');
   checkInvariants(c);
 });
@@ -148,9 +148,10 @@ test('return の後ろの文は、到達できない印が付く。return は終
 
 test('式だけのアロー関数は、式の中の呼び出しを取り出し、return のノードで受ける', () => {
   const { flow } = flowOf('const g = (x) => x + h(x);\nfunction h() {}', 'g');
-  assert.deepEqual(flow.nodes.map((n) => n.kind), ['start', 'func', 'jump', 'end']);
-  assert.equal(flow.nodes[2].label, 'return x + h(x)');
-  assert.equal(flow.nodes[2].inputs[0].text, 'x + ‹h›');
+  assert.deepEqual(flow.nodes.map((n) => n.kind), ['start', 'func', 'binop', 'jump', 'end']);
+  assert.equal(flow.nodes[3].label, 'return x + h(x)');
+  assert.equal(flow.nodes[3].inputs[0].text, '‹x + h(x)›');
+  assert.equal(flow.nodes[2].inputs[1].text, '‹h›');
   assert.deepEqual(flow.nodes[1].calls.map((c) => c.text), ['h']);
   checkInvariants(flow);
 });
@@ -217,10 +218,11 @@ test('ラベルは長さに上限があり、改行や連続する空白は 1 �
 test('1 つの式から取り出す操作の数には上限がある。超えた呼び出しは、式の中に残り、件数で示す', () => {
   const calls = Array.from({ length: MAX_FLOW_OPS + 10 }, (_, i) => `c${i}()`).join(' + ');
   const { flow } = flowOf(`function f() { x = ${calls}; }`, 'f');
-  assert.equal(flow.nodes.filter((n) => n.kind === 'func').length, MAX_FLOW_OPS);
+  const funcs = flow.nodes.filter((n) => n.kind === 'func').length;
+  assert.equal(funcs + flow.nodes.filter((n) => n.kind === 'binop').length, MAX_FLOW_OPS);
   const assign = flow.nodes.find((n) => n.kind === 'assign');
   assert.equal(assign.calls.length, MAX_FLOW_CALLS);
-  assert.equal(assign.callsMore, 10 - MAX_FLOW_CALLS);
+  assert.equal(assign.callsMore, MAX_FLOW_OPS + 10 - funcs - MAX_FLOW_CALLS);
   checkInvariants(flow);
 });
 
@@ -334,9 +336,9 @@ test('関数がソース全体を占めていても、トップレベルと取�
 test('呼び出しの引数は、入力スロットになる。個数と長さに上限があり、残りは 1 つのスロットにまとめる', () => {
   const long = 'z'.repeat(100);
   const { flow } = flowOf(`function f(x, a, b, c, xs) { run(x, 1 + 2, '${long}', ...xs, a, b, c); new K(1); noargs(); }`, 'f');
-  const [run, k, noargs] = [flow.nodes[1], flow.nodes[2], flow.nodes[3]];
+  const [run, k, noargs] = ['run', 'K', 'noargs'].map((name) => flow.nodes.find((n) => n.title === name));
   assert.equal(run.inputs.length, MAX_FLOW_ARGS + 1);
-  assert.deepEqual(run.inputs.slice(0, 2).map((i) => i.text), ['x', '1 + 2']);
+  assert.deepEqual(run.inputs.slice(0, 2).map((i) => i.text), ['x', '‹1 + 2›']);
   assert.ok(run.inputs[2].text.length <= MAX_FLOW_SLOT_LABEL + 1);
   assert.equal(run.inputs[MAX_FLOW_ARGS].text, 'ほか 1 件');
   assert.deepEqual(run.inputs[MAX_FLOW_ARGS].reads.map((r) => r.name), ['c']);
@@ -403,7 +405,7 @@ test('実行されないことがある呼び出し（&& || ?? ?: ?.）は、取
   }
   // 条件付きの左側と、常に実行される部分は、取り出す
   const { flow } = flowOf('function f(a) { const v = g() && h(); const w = c(a ? 1 : 2) + k(); }', 'f');
-  assert.deepEqual(kinds(flow), ['start', 'func', 'declare', 'func', 'func', 'declare', 'end']);
+  assert.deepEqual(kinds(flow), ['start', 'func', 'declare', 'func', 'func', 'binop', 'declare', 'end']);
   assert.deepEqual(flow.nodes.filter((n) => n.kind === 'func').map((n) => n.title), ['g', 'c', 'k']);
   assert.equal(flow.nodes[2].inputs[0].text, '‹g› && h()');
 });
@@ -447,7 +449,7 @@ test('for 文は、初期化は 1 回、条件は毎回、更新は本体のあ�
 test('continue は、for 文の更新のノードに進む', () => {
   const { flow } = flowOf('function f(n) { for (let i = 0; i < n; i++) { if (i) continue; use(i); } }', 'f');
   has(flow, 'continue;->i++[next]');
-  has(flow, 'i++->for (let i = 0; i < n; i++)[loop]');
+  has(flow, 'i++->i < n[loop]');
   checkInvariants(flow);
 });
 
@@ -504,4 +506,64 @@ test('取り出した操作のノードは、必ず結果を、どこかの入�
     assert.deepEqual(ops.map((n) => n.title), [...names].reverse());
     checkInvariants(flow);
   }), { numRuns: 60 });
+});
+
+// --- 演算ノード ---
+test('算術・比較・単項演算は、評価順に独立したノードになり、論理演算・三項・実行されない側は式のまま', () => {
+  const ops = (src) => flowOf(`function f(a, b, c, o) { ${src} }`, 'f').flow;
+  const arith = ops('const v = a + b * c;');
+  assert.deepEqual(arith.nodes.slice(1, -2).map((n) => n.label), ['b * c', 'a + b * c']);
+  assert.equal(arith.nodes[1].kind, 'binop');
+  assert.deepEqual(arith.nodes[2].inputs.map((i) => `${i.role}:${i.text}`), ['左辺:a', '右辺:‹b * c›']);
+  assert.equal(arith.nodes[2].inputs[0].variable.name, 'a');
+  assert.deepEqual(valueWires(arith), ['b * c->a + b * c', 'a + b * c->const v = a + b * c;']);
+
+  const unary = ops('const v = !a; const w = -b; const t = typeof c;');
+  assert.deepEqual(unary.nodes.filter((n) => n.kind === 'unop').map((n) => n.title), ['!', '-', 'typeof']);
+  assert.deepEqual(unary.nodes.find((n) => n.title === 'typeof').outputs.map((o) => o.type), ['string']);
+  assert.deepEqual(ops('const v = a < b;').nodes[1].outputs.map((o) => o.type), ['boolean']);
+
+  // 論理演算の左側は常に実行されるので取り出す。右側と、三項の分岐先は、実行されないことがあるので式のまま
+  assert.deepEqual(kinds(ops('const v = a + 1 && b + 2;')), ['start', 'binop', 'declare', 'end']);
+  assert.equal(ops('const v = a + 1 && b + 2;').nodes[2].inputs[0].text, '‹a + 1› && b + 2');
+  assert.deepEqual(kinds(ops('const v = c ? a + 1 : b + 2;')), ['start', 'declare', 'end']);
+  // 左辺の ?. は式のままだが、外側の + は常に実行される
+  assert.deepEqual(kinds(ops('const v = o?.x + 1;')), ['start', 'binop', 'declare', 'end']);
+  assert.deepEqual(kinds(ops('const v = o?.f(a + 1);')), ['start', 'declare', 'end']);
+  // delete は値の演算ではない
+  assert.deepEqual(kinds(ops('delete o.x;')), ['start', 'expr', 'end']);
+  // 呼び出しと組み合わさったときは、内側が先
+  const mixed = ops('const v = a + g(b) * 2;');
+  assert.deepEqual(mixed.nodes.slice(1, -2).map((n) => n.kind), ['func', 'binop', 'binop']);
+  checkInvariants(mixed);
+});
+
+// 演算子と呼び出しからなる、ランダムな式
+const operandTree = fc.letrec((tie) => ({
+  expr: fc.oneof(
+    { depthSize: 'small', withCrossShrink: true },
+    fc.constantFrom('a', 'b', 'c', '1', '"s"', 'g()'),
+    fc.tuple(tie('expr'), fc.constantFrom('+', '-', '*', '/', '%', '<', '<=', '===', '!=', '**'), tie('expr')).map(([l, op, r]) => `(${l} ${op} ${r})`),
+    fc.tuple(fc.constantFrom('!', '-', 'typeof '), tie('expr')).map(([op, e]) => `(${op}${e})`),
+  ),
+})).expr;
+
+test('演算を含むランダムな式でも、演算子の数だけノードができ、結果は必ず後ろのノードへ配線される', () => {
+  fc.assert(fc.property(operandTree, (expr) => {
+    const { flow } = flowOf(`function f(a, b, c) { const v = ${expr}; }`, 'f');
+    checkInvariants(flow);
+    const opCount = (expr.match(/\*\*|===|!=|<=|[+\-*/%<!]|typeof/g) || []).length;
+    const made = flow.nodes.filter((n) => n.kind === 'binop' || n.kind === 'unop').length;
+    // 負の数のリテラルは無く、'-' は必ず演算子
+    assert.equal(made, Math.min(opCount, MAX_FLOW_OPS - flow.nodes.filter((n) => n.kind === 'func').length));
+    const index = new Map(flow.nodes.map((n, i) => [n.id, i]));
+    for (const w of flow.dataWires.filter((x) => x.kind === 'value')) assert.ok(index.get(w.from.node) < index.get(w.to.node));
+    for (const n of flow.nodes.filter((x) => x.kind === 'binop')) assert.equal(n.inputs.length, 2);
+  }), { numRuns: 200 });
+});
+
+test('演算ノードも、外部入力として不正なソースや範囲でも例外を投げない', () => {
+  for (const bad of ['function f() { 1 + ; }', 'function f() { a + }', 'function f() { !! }']) {
+    assert.doesNotThrow(() => buildFlow(bad, parse, [0, bad.length]));
+  }
 });

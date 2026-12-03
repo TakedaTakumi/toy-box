@@ -21,6 +21,8 @@ const FUNCTION_TYPES = new Set(['FunctionDeclaration', 'FunctionExpression', 'Ar
 const CALL_TYPES = new Set(['CallExpression', 'OptionalCallExpression', 'NewExpression']);
 const LOOP_TYPES = new Set(['ForStatement', 'WhileStatement', 'DoWhileStatement', 'ForInStatement', 'ForOfStatement']);
 const LOGICAL_ASSIGN = /^(\|\||&&|\?\?)=$/;
+const CALL_KINDS = new Set(['new', 'method', 'func']);
+const COMPARISONS = new Set(['==', '!=', '===', '!==', '<', '<=', '>', '>=', 'in', 'instanceof']);
 
 const emptyFlow = (warnings, title = '') => ({ title, nodes: [], edges: [], dataWires: [], scopes: {}, bindings: {}, warnings });
 const emptyPlan = { ops: [], direct: [] };
@@ -128,6 +130,14 @@ export function buildFlow(source, parse, range, options = {}) {
         return [];
       }
       const down = (m, c) => walk(m, c, depth + 1);
+      const operand = (role, expr, extra = {}) => ({ role, expr, ops: down(expr, false), ...extra });
+      // 取り出す操作の数に上限がある。超えたら、この操作は取り出さず、中で取り出した操作を、外側へ渡す
+      const extract = (node, kind, operands, extra = {}) => {
+        if (ops.length >= MAX_FLOW_OPS) return operands.flatMap((o) => o.ops);
+        const op = { node, kind, callee: null, objOps: [], argOps: [], operands, awaitNode: null, ...extra };
+        ops.push(op);
+        return [op];
+      };
       switch (n.type) {
         case 'OptionalCallExpression':
         case 'OptionalMemberExpression':
@@ -140,8 +150,17 @@ export function buildFlow(source, parse, range, options = {}) {
           return [...down(n.left, cond), ...down(n.right, cond || LOGICAL_ASSIGN.test(n.operator))];
         case 'AwaitExpression': {
           const d = down(n.argument, cond);
-          if (d.length === 1 && d[0].node === n.argument) d[0].awaitNode = n;
+          if (d.length === 1 && d[0].node === n.argument && CALL_KINDS.has(d[0].kind)) d[0].awaitNode = n;
           return d;
+        }
+        case 'BinaryExpression': {
+          if (cond || n.left.type === 'PrivateName') break;
+          return extract(n, 'binop', [operand('左辺', n.left), operand('右辺', n.right)], { resultType: COMPARISONS.has(n.operator) ? 'boolean' : null });
+        }
+        case 'UnaryExpression': {
+          if (n.operator === 'delete') return [];
+          if (cond) break;
+          return extract(n, 'unop', [operand('値', n.argument)], { resultType: n.operator === '!' ? 'boolean' : n.operator === 'typeof' ? 'string' : null });
         }
         case 'CallExpression':
         case 'NewExpression': {
@@ -167,12 +186,14 @@ export function buildFlow(source, parse, range, options = {}) {
   };
 
   const opName = (op) => {
+    if (op.kind === 'binop' || op.kind === 'unop') return op.node.operator;
     const c = op.callee;
     if (op.kind === 'method') return c.property.type === 'PrivateName' ? `#${c.property.id.name}` : c.property.name || '…';
     if (op.kind === 'new') return clip(slice(c), 20);
     return c.type === 'Identifier' ? c.name : c.type === 'Super' ? 'super' : 'import';
   };
-  const opToken = (op) => `‹${op.kind === 'new' ? 'new ' : ''}${opName(op)}›`;
+  const opToken = (op) => `‹${op.kind === 'new' ? 'new ' : ''}${op.kind === 'binop' || op.kind === 'unop' ? clip(slice(op.node), 16) : opName(op)}›`;
+  const isCall = (op) => CALL_KINDS.has(op.kind);
 
   // 式のソースを、取り出した操作の跡に目印（‹total›）を置いたテキストにする
   const textOf = (expr, direct) => {
@@ -313,15 +334,16 @@ export function buildFlow(source, parse, range, options = {}) {
     const directOf = (list) => list.filter((o) => nodeOf.has(o)).map((o) => ({ op: o, id: nodeOf.get(o) }));
     const args = op.node.arguments || [];
     const specs = [];
+    for (const o of op.operands || []) specs.push({ role: o.role, expr: o.expr, direct: directOf(o.ops), ...(o.text !== undefined ? { text: o.text } : {}), ...(o.exprs ? { exprs: o.exprs } : {}) });
     if (op.kind === 'method') specs.push({ role: '対象', expr: op.callee.object, direct: directOf(op.objOps) });
-    args.slice(0, MAX_FLOW_ARGS).forEach((a, i) => specs.push({ role: '引数', expr: a, direct: directOf(op.argOps[i]) }));
-    if (args.length > MAX_FLOW_ARGS) {
+    if (isCall(op)) args.slice(0, MAX_FLOW_ARGS).forEach((a, i) => specs.push({ role: '引数', expr: a, direct: directOf(op.argOps[i]) }));
+    if (isCall(op) && args.length > MAX_FLOW_ARGS) {
       specs.push({ role: '引数', text: `ほか ${args.length - MAX_FLOW_ARGS} 件`, exprs: args.slice(MAX_FLOW_ARGS), direct: op.argOps.slice(MAX_FLOW_ARGS).flatMap(directOf) });
     }
     const callee = op.callee;
     const info = makeInfo(specs, {
-      result: { type: op.kind === 'new' ? opName(op) : null },
-      selfCall: { text: calleeText(src, op.node).display, offset: callee && Number.isInteger(callee.start) ? callee.start : op.node.start },
+      result: { type: op.kind === 'new' ? opName(op) : op.resultType || null },
+      selfCall: isCall(op) ? { text: calleeText(src, op.node).display, offset: callee && Number.isInteger(callee.start) ? callee.start : op.node.start } : null,
       meta: { title: opName(op), awaited: !!op.awaitNode },
     });
     return addNode(op.kind, labels.get(op) || clip(slice(op.awaitNode || op.node)), op.node, info, preds);

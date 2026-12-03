@@ -117,7 +117,7 @@ test('ヘッダは、操作の種類（と、名前・演算子）を表す', ()
 test('メソッド実行は、対象と引数の入力ピン（左）と、戻り値の出力ピン（右）を持つ。識別子そのものの入力は、プルダウンになる', () => {
   const m = modelOf('function f(o, a) { o.run(a, a + 1); }');
   const n = byLabel(m, 'o.run');
-  assert.deepEqual(n.dataIn.map((p) => [p.label, p.dropdown]), [['対象 ▾ o', true], ['引数 ▾ a', true], ['引数: a + 1', false]]);
+  assert.deepEqual(n.dataIn.map((p) => [p.label, p.dropdown]), [['対象 ▾ o', true], ['引数 ▾ a', true], ['引数: ‹a + 1›', false]]);
   assert.deepEqual(n.dataOut.map((p) => p.label), ['戻り値']);
   for (const p of n.dataIn) assert.equal(p.x, n.x);
   for (const p of n.dataOut) assert.equal(p.x, n.x + n.width);
@@ -141,9 +141,9 @@ test('プルダウンは、そのノードの位置でスコープに入って�
 });
 
 test('式（識別子でないもの）の入力は、プルダウンにならず、候補を持たない', () => {
-  const m = modelOf('function f(x, n) { if (x > n) { a(); } }');
+  const m = modelOf('function f(x, n) { if (x && n) { a(); } }');
   const cond = m.nodes.find((n) => n.header === 'if');
-  assert.deepEqual(cond.dataIn.map((p) => [p.label, p.dropdown, p.options]), [['条件: x > n', false, undefined]]);
+  assert.deepEqual(cond.dataIn.map((p) => [p.label, p.dropdown, p.options]), [['条件: x && n', false, undefined]]);
 });
 
 test('引数が多い呼び出しは、上限までの入力ピンと、残りを 1 つにまとめたピンを持つ', () => {
@@ -288,7 +288,7 @@ test('変数は、左右のデータピンになる。引数と定義は右の�
   assert.deepEqual(labels(m.nodes.find((n) => n.header === '変数宣言 let'), 'dataOut'), ['s: number']);
   assert.deepEqual(labels(m.nodes.find((n) => n.header === 'for-of'), 'dataIn'), ['反復対象 ▾ xs']);
   assert.deepEqual(labels(m.nodes.find((n) => n.header === 'for-of'), 'dataOut'), ['v']);
-  assert.deepEqual(labels(m.nodes.find((n) => n.header === 'if'), 'dataIn'), ['条件: v > n']);
+  assert.deepEqual(labels(m.nodes.find((n) => n.header === 'if'), 'dataIn'), ['条件: ‹v > n›']);
   assert.deepEqual(labels(m.nodes[m.nodes.length - 1], 'dataIn'), ['戻り値: number']);
   for (const n of m.nodes) {
     for (const p of n.dataIn) assert.equal(p.x, n.x);
