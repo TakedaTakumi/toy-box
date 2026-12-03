@@ -833,3 +833,42 @@ test('ラベルを重ねても、どのラベルでも continue・break でき�
   has(block, 'break a;->z();[next]');
   for (const l of ['a', 'b', 'c']) checkInvariants(flowOf(`function f() { a: b: c: while (x) { continue ${l}; } }`, 'f').flow);
 });
+
+// --- 編集用のソース範囲 ---
+const rangeText = (src, r) => src.slice(r[0], r[1]);
+const editsOf = (flow) => flow.nodes.flatMap((n) => [
+  ...(n.inputs || []).flatMap((i) => [i.variable && i.variable.range ? ['variable', i.variable.range, i.variable.name] : null, i.literal ? ['literal', i.literal.range, i.literal.text] : null]),
+  ...(n.edit && n.edit.operator ? [['operator', n.edit.operator.range, n.edit.operator.text]] : []),
+  ...(n.edit && n.edit.remove ? [['remove', n.edit.remove.range, null]] : []),
+].filter(Boolean));
+
+test('識別子・リテラル・演算子・文の範囲は、ソースの該当部分を指す', () => {
+  const src = 'function f(a, b) {\n  const n = 10;\n  g(a, "s", true);\n  const c = (a) +  /* c */ b;\n  return a >= n;\n}\nfunction g() {}';
+  const { flow } = flowOf(src, 'f');
+  const edits = editsOf(flow);
+  for (const [kind, range, text] of edits) {
+    if (kind === 'string') continue;
+    if (kind === 'variable' || kind === 'operator') assert.equal(rangeText(src, range), text, kind);
+  }
+  assert.deepEqual(edits.filter(([k]) => k === 'literal').map(([, r]) => rangeText(src, r)), ['10', '"s"', 'true']);
+  assert.deepEqual(edits.filter(([k]) => k === 'operator').map(([, r]) => rangeText(src, r)), ['>=']);
+  assert.deepEqual(edits.filter(([k]) => k === 'remove').map(([, r]) => rangeText(src, r)), ['g(a, "s", true);']);
+});
+
+test('書き込み先・省略形のプロパティ・if の本体の文は、差し替えも削除もできない', () => {
+  const { flow } = flowOf('function f(a, b) { let x = 0; x = a; const o = { a, k: b }; if (a) g(b); }\nfunction g() {}', 'f');
+  const vars = editsOf(flow).filter(([k]) => k === 'variable').map(([, , name]) => name);
+  assert.deepEqual(vars.sort(), ['a', 'a', 'b', 'b']);
+  assert.ok(!flow.nodes.some((n) => n.edit && n.edit.remove && n.label === 'g(b);'));
+  assert.ok(flow.nodes.some((n) => n.edit && n.edit.remove && n.label === 'x = a;'));
+});
+
+test('任意のプログラムで、編集の範囲は、ソースの中にあり、示す文字列が合う', () => {
+  fc.assert(fc.property(program, ({ src }) => {
+    const { flow } = flowOf(src, 'f');
+    for (const [kind, range, text] of editsOf(flow)) {
+      assert.ok(Number.isInteger(range[0]) && Number.isInteger(range[1]) && range[0] >= 0 && range[0] <= range[1] && range[1] <= src.length, kind);
+      if (kind === 'variable' || kind === 'operator') assert.equal(rangeText(src, range), text);
+    }
+  }), { numRuns: 150 });
+});

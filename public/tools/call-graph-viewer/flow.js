@@ -25,6 +25,8 @@ const LOGICAL_ASSIGN = /^(\|\||&&|\?\?)=$/;
 const CALL_KINDS = new Set(['new', 'method', 'func']);
 // 実行の順番を表さない「準備」のノード。値の線だけでつなぎ、図の実行線には載せない
 export const PURE_KINDS = new Set(['binop', 'unop', 'array', 'object', 'prop', 'closure', 'declare']);
+// 編集で差し替えられる演算子の組。同じ組の中でだけ入れ替える
+const OPERATOR_GROUPS = [['+', '-', '*', '/', '%', '**'], ['==', '!=', '===', '!==', '<', '<=', '>', '>=']];
 const COMPARISONS = new Set(['==', '!=', '===', '!==', '<', '<=', '>', '>=', 'in', 'instanceof']);
 
 export const MAX_FLOW_FIELDS = 40;
@@ -120,6 +122,30 @@ export function buildFlow(source, parse, range, options = {}) {
   let dataDepthExceeded = false;
 
   const slice = (n) => (n && Number.isInteger(n.start) && Number.isInteger(n.end) ? src.slice(n.start, n.end) : '');
+  const rangeOf = (n) => (n && Number.isInteger(n.start) && Number.isInteger(n.end) && n.start <= n.end ? [n.start, n.end] : null);
+  // 編集で書き換えられるリテラル（数値・文字列・真偽値）
+  const literalEdit = (n) => {
+    const range = rangeOf(n);
+    if (!range) return null;
+    if (n.type === 'NumericLiteral') return { kind: 'number', range, text: slice(n) };
+    if (n.type === 'BooleanLiteral') return { kind: 'boolean', range, text: String(n.value) };
+    if (n.type === 'StringLiteral') {
+      const q = slice(n).charAt(0);
+      return { kind: 'string', range, text: String(n.value), quote: q === "'" ? "'" : '"' };
+    }
+    return null;
+  };
+  // 演算子の文字の範囲。前後が空白と括弧だけのときに限る（コメントなどが混ざるときは、編集しない）
+  const operatorEdit = (n) => {
+    const group = OPERATOR_GROUPS.find((g) => g.includes(n.operator));
+    const l = n.left;
+    const r = n.right;
+    if (!group || !l || !r || !Number.isInteger(l.end) || !Number.isInteger(r.start) || r.start < l.end) return null;
+    const between = src.slice(l.end, r.start);
+    const i = between.indexOf(n.operator);
+    if (i < 0 || between.slice(0, i).replace(/[\s()]/g, '') !== '' || between.slice(i + n.operator.length).replace(/[\s()]/g, '') !== '') return null;
+    return { range: [l.end + i, l.end + i + n.operator.length], text: n.operator, options: group };
+  };
   const clip = (text, max = MAX_FLOW_LABEL) => {
     const t = text.replace(/\s+/g, ' ').trim();
     return t.length > max ? t.slice(0, max) + '…' : t;
@@ -254,7 +280,7 @@ export function buildFlow(source, parse, range, options = {}) {
           };
           const member = (p) => {
             if (p.type === 'SpreadElement') return { role: '…', expr: p, ops: down(p.argument, false) };
-            if (p.type === 'ObjectProperty') return { role: keyName(p), expr: p.value, ops: [...(p.computed ? down(p.key, false) : []), ...down(p.value, false)] };
+            if (p.type === 'ObjectProperty') return { role: keyName(p), expr: p.value, noEdit: p.shorthand === true, ops: [...(p.computed ? down(p.key, false) : []), ...down(p.value, false)] };
             return { role: keyName(p), text: 'ƒ', expr: p, ops: [] };
           };
           const shown = n.properties.slice(0, MAX_FLOW_ARGS).map(member);
@@ -438,8 +464,14 @@ export function buildFlow(source, parse, range, options = {}) {
         const b = scope.lookup(main.name);
         if (b && VARIABLE_KINDS.has(b.kind) && b.fnDepth <= 1) {
           slot.variable = { name: main.name, binding: b.id };
+          // 書き込み先と、省略形のプロパティ（{ x }）は、差し替えない
+          const range = !sp.targetOf && !sp.noEdit ? rangeOf(main) : null;
+          if (range && slice(main) === main.name) slot.variable.range = range;
           text = main.name;
         }
+      } else if (!sp.exprs && !sp.targetOf && !sp.noEdit && main) {
+        const lit = literalEdit(main);
+        if (lit) slot.literal = lit;
       }
       slot.text = clip(text, MAX_FLOW_SLOT_LABEL);
       if (sp.capture) slot.capture = true;
@@ -472,7 +504,7 @@ export function buildFlow(source, parse, range, options = {}) {
     const directOf = (list) => list.filter((o) => nodeOf.has(o)).map((o) => ({ op: o, id: nodeOf.get(o) }));
     const args = op.node.arguments || [];
     const specs = [];
-    for (const o of op.operands || []) specs.push({ role: o.role, expr: o.expr, direct: directOf(o.ops), ...(o.text !== undefined ? { text: o.text } : {}), ...(o.exprs ? { exprs: o.exprs } : {}) });
+    for (const o of op.operands || []) specs.push({ role: o.role, expr: o.expr, direct: directOf(o.ops), ...(o.text !== undefined ? { text: o.text } : {}), ...(o.exprs ? { exprs: o.exprs } : {}), ...(o.noEdit ? { noEdit: true } : {}) });
     if (op.kind === 'method') specs.push({ role: '対象', expr: op.callee.object, direct: directOf(op.objOps) });
     if (isCall(op)) args.slice(0, MAX_FLOW_ARGS).forEach((a, i) => specs.push({ role: '引数', expr: a, direct: directOf(op.argOps[i]) }));
     if (isCall(op) && args.length > MAX_FLOW_ARGS) {
@@ -491,7 +523,12 @@ export function buildFlow(source, parse, range, options = {}) {
       info.inputs = [{ id: 'i0', role: 'フィールド', text: op.fieldName, reads: [], values: [], variable: { name: op.fieldName, binding: `field:${op.fieldName}` } }];
       info.outputs = [{ id: 'r', name: op.fieldName, type: null, binding: null, special: 'result' }];
     }
-    return addNode(op.kind, labels.get(op) || clip(slice(op.awaitNode || op.node)), op.node, info, preds);
+    const made = addNode(op.kind, labels.get(op) || clip(slice(op.awaitNode || op.node)), op.node, info, preds);
+    if (made && op.kind === 'binop') {
+      const operator = operatorEdit(op.node);
+      if (operator) made.edit = { operator };
+    }
+    return made;
   };
   const lowerPlan = (plan, preds, labels = new Map()) => {
     const nodeOf = new Map();
@@ -580,8 +617,14 @@ export function buildFlow(source, parse, range, options = {}) {
   const emitSimple = (node, preds) => {
     const label = clip(slice(node));
     switch (node.type) {
-      case 'ExpressionStatement':
-        return emitExprStatement(node.expression, preds, label);
+      case 'ExpressionStatement': {
+        const before = nodes.length;
+        const out = emitExprStatement(node.expression, preds, label);
+        // 文の最後に作るノードが、その文そのもの
+        const range = rangeOf(node);
+        if (range && listed.has(node) && nodes.length > before && !truncated) nodes[nodes.length - 1].edit = { ...(nodes[nodes.length - 1].edit || {}), remove: { range } };
+        return out;
+      }
       case 'VariableDeclaration':
         return emitDeclaration(node, preds, label);
       case 'FunctionDeclaration':
@@ -622,9 +665,14 @@ export function buildFlow(source, parse, range, options = {}) {
     for (let i = frames.length - 1; i >= 0; i--) if (frames[i].kind === 'try') return frames[i];
     return null;
   };
+  // 文の並びの中の文だけ、その文ごと消せる（if の本体などは、消すと次の文が本体になるため）
+  const listed = new Set();
   const seq = (list, preds, depth) => {
     let cur = preds;
-    for (const s of list) cur = stmt(s, cur, depth);
+    for (const s of list) {
+      listed.add(s);
+      cur = stmt(s, cur, depth);
+    }
     return cur;
   };
   const loopExit = (h, frame) => [{ from: h.id, kind: 'false', label: '終わる' }, ...frame.breaks];
