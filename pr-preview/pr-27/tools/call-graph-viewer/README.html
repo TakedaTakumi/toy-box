@@ -120,6 +120,7 @@
 <td>関数宣言・クラスは、その名前</td>
 </tr>
 </tbody></table></div><ul>
+<li><strong>実行線（白い線）に載るのは、処理の流れを作るノードだけ</strong>：生成・メソッド実行・関数呼び出し・代入・更新・プロパティ代入・分岐・ループ・<code>return</code>・<code>throw</code>・<code>try</code>。演算・配列・オブジェクト・フィールド・関数値・変数宣言は、処理の「準備」なので、実行ピンを持たず、値の線（青）だけでつながり、使う側の左下に置かれる（実行線は、これらを飛ばしてつながる）。<code>main</code> は「生成 → 追加 → 合計 → 分岐」のように読める。内部では、変数の定義が届く範囲を求めるため、実行の順番を残している</li>
 <li><strong>評価順に取り出す</strong>：式の中の呼び出しと生成は、評価順（内側が先）に、独立したノードになり、結果が次のノードの入力へ<strong>配線</strong>される（<code>console.log(format(String(c.total())))</code> は、<code>c.total</code> → <code>String</code> → <code>format</code> → <code>console.log</code> の 4 ノード）。取り出した跡は、式のテキストの中に目印（<code>‹total› &gt; 0</code>）で残る<ul>
 <li>ループの条件の呼び出しは、毎回実行されるよう、ループの先頭の前に置く（<code>for</code> は、初期化が 1 回、条件が毎回、更新が本体のあと）</li>
 <li>呼び出し・生成のほか、算術・比較・単項演算（<code>+ - * / % **</code>・<code>== != &lt; &lt;= &gt; &gt;=</code>・<code>! - + ~ typeof void</code>）、配列・オブジェクトのリテラル、<code>this.名前</code> の読み出し、関数式・アロー関数も、同じ規則でノードになる（<code>xs.map((x) =&gt; x * k)</code> は、関数値 → メソッド <code>map</code> の 2 ノード。<code>for (const x of [a, b])</code> は、配列 → ループの 2 ノード）</li>

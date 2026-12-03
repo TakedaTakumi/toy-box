@@ -22,6 +22,8 @@ const CALL_TYPES = new Set(['CallExpression', 'OptionalCallExpression', 'NewExpr
 const LOOP_TYPES = new Set(['ForStatement', 'WhileStatement', 'DoWhileStatement', 'ForInStatement', 'ForOfStatement']);
 const LOGICAL_ASSIGN = /^(\|\||&&|\?\?)=$/;
 const CALL_KINDS = new Set(['new', 'method', 'func']);
+// 実行の順番を表さない「準備」のノード。値の線だけでつなぎ、図の実行線には載せない
+export const PURE_KINDS = new Set(['binop', 'unop', 'array', 'object', 'prop', 'closure', 'declare']);
 const COMPARISONS = new Set(['==', '!=', '===', '!==', '<', '<=', '>', '>=', 'in', 'instanceof']);
 
 export const MAX_FLOW_FIELDS = 40;
@@ -355,6 +357,7 @@ export function buildFlow(source, parse, range, options = {}) {
       ...(info.op ? { op: info.op } : {}),
       ...(info.awaited ? { awaited: true } : {}),
       ...(info.field ? { field: info.field } : {}),
+      ...(PURE_KINDS.has(kind) ? { pure: true } : {}),
       line: lineOf(astNode),
       endLine: endLineOf(astNode),
       calls: info.calls.slice(0, MAX_FLOW_CALLS),
