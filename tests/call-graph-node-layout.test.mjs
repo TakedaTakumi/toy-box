@@ -107,7 +107,7 @@ test('ヘッダは、操作の種類（と、名前・演算子）を表す', ()
   const src = 'function f(x, xs, o) { const c = new Cart(); c.add(x); use(x); x += 1; o.p = 2; x++; delete o.k; if (x) return 1; switch (x) { case 1: break; default: throw e; } for (const y of xs) continue; function g() {} try { a(); } finally { b(); } }';
   const m = modelOf(src);
   const headers = m.nodes.map((n) => n.header);
-  for (const h of ['開始', '生成: Cart', '変数宣言 const', 'メソッド: add', '関数: use', '代入 +=', 'プロパティ代入: p', '更新 ++', '式', 'if', 'return', 'switch', 'case', 'default', 'break', 'throw', 'for-of', 'continue', '関数宣言: g', 'try', 'finally', '終了']) {
+  for (const h of ['開始', '生成: Cart', '変数宣言 const', 'メソッド: Cart.add', '関数: use', '代入 +=', 'プロパティ代入: p', '更新 ++', '式', 'if', 'return', 'switch', 'case', 'default', 'break', 'throw', 'for-of', 'continue', '関数宣言: g', 'try', 'finally', '終了']) {
     assert.ok(headers.includes(h), `${h} が無い: ${headers.join(' / ')}`);
   }
   assert.ok(!headers.includes('文'));

@@ -1,6 +1,7 @@
 // ソースから関数呼び出しグラフを作る。パーサは外から渡す（Babel の File ノードを返す関数）ので、DOM にもパーサにも依存しない
 import { childNodes, calleeText } from './ast-util.js';
 import { normalizeLineBreaks } from './normalize.js';
+import { typeFromAnnotation, typeOfExpr, collectFieldTypes, qualifiedBuiltinName } from './types.js';
 
 export { MAX_CALLEE_TEXT } from './ast-util.js';
 
@@ -45,12 +46,15 @@ function keyName(key) {
   return null;
 }
 
-// 型注釈が単純なクラス参照（Cart）のときだけクラス名を返す
-function typeNameOf(annotation) {
-  const t = annotation && annotation.typeAnnotation;
-  if (t && t.type === 'TSTypeReference' && t.typeName && t.typeName.type === 'Identifier') return t.typeName.name;
-  return null;
-}
+// 型注釈を、正規化した型名（Cart・Array・String など）にする。分からなければ null
+const typeNameOf = (annotation) => typeFromAnnotation(annotation);
+
+// 式の型を求めるための環境。変数の型は scope、フィールドの型は fields（クラスごと）から
+const typeEnv = (scope, className, fields) => ({
+  className,
+  varType: (n) => scope.get(n),
+  fieldType: (n) => (fields ? fields.get(n) || null : null),
+});
 
 // 分割代入・レスト引数の中の変数も、型が不明なものとして登録し、外側の同名変数を隠す
 function bindPattern(pattern, scope) {
@@ -81,7 +85,7 @@ function bindParams(fnNode, scope) {
   for (const param of fnNode.params || []) bindPattern(param, scope);
 }
 
-function describeCallee(call, className, scope) {
+function describeCallee(call, className, scope, fields) {
   const callee = call.callee;
   if (!callee) return null;
   if (call.type === 'NewExpression') {
@@ -92,10 +96,10 @@ function describeCallee(call, className, scope) {
     const prop = callee.computed ? null : keyName(callee.property);
     if (!prop) return null;
     if (callee.object.type === 'ThisExpression') return className ? { key: className + '.' + prop } : null;
-    if (callee.object.type === 'Identifier') {
-      const owner = scope.get(callee.object.name) || callee.object.name;
-      return { key: owner + '.' + prop };
-    }
+    // 受け手の型が分かれば、型つきの名前（Cart.add・Array.push）にする。組み込みの型は、表にあるメソッドだけ
+    const owner = typeOfExpr(callee.object, typeEnv(scope, className, fields));
+    if (owner) return { key: owner + '.' + prop, label: qualifiedBuiltinName(owner, prop) };
+    if (callee.object.type === 'Identifier') return { key: callee.object.name + '.' + prop };
   }
   return null;
 }
@@ -156,7 +160,7 @@ export function analyze(source, parse, options = {}) {
     const scope = new Scope(ctx.scope);
     bindParams(fnNode, scope);
     const className = keepThis || fnNode.type === 'ArrowFunctionExpression' ? ctx.className : null;
-    return { fnId, className, scope };
+    return { fnId, className, scope, fields: className ? ctx.fields : null };
   };
 
   // ctx: { fnId: 呼び出し元の関数ID, className: this のクラス名, scope: 変数の型 }
@@ -178,8 +182,7 @@ export function analyze(source, parse, options = {}) {
       case 'VariableDeclarator': {
         if (node.id.type === 'Identifier') {
           const init = node.init;
-          const declared = typeNameOf(node.id.typeAnnotation)
-            || (init && init.type === 'NewExpression' && init.callee.type === 'Identifier' ? init.callee.name : null);
+          const declared = typeNameOf(node.id.typeAnnotation) || typeOfExpr(init, typeEnv(ctx.scope, ctx.className, ctx.fields));
           ctx.scope.set(node.id.name, declared);
           if (init && FUNCTION_VALUE_TYPES.has(init.type)) {
             const fnId = define(node.id.name, 'function', node, init);
@@ -207,7 +210,7 @@ export function analyze(source, parse, options = {}) {
         const className = (node.id && node.id.name) || (hint && hint.className)
           || `(anonymous@${node.loc ? node.loc.start.line : 0}:${node.loc ? node.loc.start.column : 0})`;
         if (!classes.has(className)) classes.set(className, { astNode: node, hasConstructor: false });
-        visitChildren(node, { fnId: ctx.fnId, className, scope: ctx.scope });
+        visitChildren(node, { fnId: ctx.fnId, className, scope: ctx.scope, fields: collectFieldTypes(node, className) });
         return;
       }
       case 'ClassMethod':
@@ -242,15 +245,17 @@ export function analyze(source, parse, options = {}) {
           return;
         }
         if (CALL_TYPES.has(node.type)) {
-          const target = describeCallee(node, ctx.className, ctx.scope);
+          const target = describeCallee(node, ctx.className, ctx.scope, ctx.fields);
           const callee = calleeText(text, node);
+          // 型つきの名前が分かるときは、外部ノードも、その名前でまとめる
+          const typed = target && target.label ? target.label : null;
           rawCalls.push({
             from: ctx.fnId,
             key: target ? target.key : null,
             fallbackKey: target && target.fallbackKey ? target.fallbackKey : null,
             newClass: target && target.newClass ? target.newClass : null,
-            text: callee.display,
-            textKey: callee.key,
+            text: typed || callee.display,
+            textKey: typed || callee.key,
             line: node.loc ? node.loc.start.line : 0,
             offset: node.callee && Number.isInteger(node.callee.start) ? node.callee.start : node.start,
           });
@@ -275,7 +280,7 @@ export function analyze(source, parse, options = {}) {
   };
 
   try {
-    visitChildren(root.program, { fnId: null, className: null, scope: new Scope(null) });
+    visitChildren(root.program, { fnId: null, className: null, scope: new Scope(null), fields: null });
   } catch (e) {
     warnings.push({ type: 'analyze-error', message: `解析の途中で打ち切りました: ${String((e && e.message) || e)}` });
   }

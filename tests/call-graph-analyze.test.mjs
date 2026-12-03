@@ -208,7 +208,7 @@ test('内側の同名の変数が、外側の型を隠す', () => {
 
 test('型が分からない変数の呼び出しは、外部ノードとして表示する', () => {
   const r = run(CART + 'function f(x: any, y: Cart[]) { x.add(); y.map(1); console.log(1); }');
-  assert.deepEqual(externalPairs(r), ['f->console.log', 'f->x.add', 'f->y.map']);
+  assert.deepEqual(externalPairs(r), ['f->Array.map', 'f->console.log', 'f->x.add']);
   assert.ok(r.nodes.filter((n) => n.kind === 'external').every((n) => n.id.startsWith('ext:')));
 });
 
