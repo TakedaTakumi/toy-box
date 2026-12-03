@@ -40,16 +40,17 @@ function checkInvariants(flow) {
   assert.ok(!incoming.has(flow.nodes[0].id), '開始に入る矢印がある');
   for (const n of ends) assert.ok(!outgoing.has(n.id), '終了から出る矢印がある');
   // 行き止まりにできるのは、終了と、return・throw・break・continue だけ（下の例外を除く）
-  // throw だけが入る finally は、その先も行き止まりにできる
+  // throw だけが入る finally は、その先（到達しない文を含む）も行き止まりにできる
   const afterFinally = new Set();
   const queue = flow.nodes.filter((n) => n.kind === 'finally').map((n) => n.id);
+  const queueHadFinally = queue.length > 0;
   while (queue.length) {
     const id = queue.pop();
     if (afterFinally.has(id)) continue;
     afterFinally.add(id);
     for (const e of flow.edges) if (e.from === id) queue.push(e.to);
   }
-  for (const n of flow.nodes) if (n.kind !== 'end') assert.ok(outgoing.has(n.id) || n.kind === 'jump' || afterFinally.has(n.id), `${n.label} から出る矢印が無い`);
+  for (const n of flow.nodes) if (n.kind !== 'end') assert.ok(outgoing.has(n.id) || n.kind === 'jump' || afterFinally.has(n.id) || (n.unreachable && queueHadFinally), `${n.label} から出る矢印が無い`);
   for (const e of flow.edges) assert.ok(!(flow.nodes.find((n) => n.id === e.from).kind === 'jump' && /^return\b/.test(flow.nodes.find((n) => n.id === e.from).label)), 'return から出る矢印がある');
   // 到達可能性を独立に計算して、unreachable の印と一致するか
   const adj = new Map();
