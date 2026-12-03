@@ -718,3 +718,13 @@ test('関数値のノードは、外側の関数ごとに、一番外側のも�
     assert.ok(!flow.nodes.some((n) => n.title === 'inner'));
   }), { numRuns: 100 });
 });
+
+test('準備のノード（演算・配列・オブジェクト・フィールド・関数値・変数宣言）にだけ、pure が付く。実行の辺は、解析のために残る', () => {
+  const { flow } = flowOf('class A { m(k) { const a = [k]; this.n = a.length + 1; use(this.n, () => k); } }', 'A.m');
+  const pureKinds = new Set(flow.nodes.filter((n) => n.pure).map((n) => n.kind));
+  assert.deepEqual([...pureKinds].sort(), ['array', 'binop', 'closure', 'declare', 'prop']);
+  for (const n of flow.nodes.filter((x) => !x.pure)) assert.ok(['start', 'end', 'setprop', 'func', 'method', 'new', 'branch', 'loop', 'jump'].includes(n.kind), n.kind);
+  // 準備のノードにも、実行の辺がつながっている（変数の定義が届く範囲を求めるため）
+  const ids = new Set(flow.edges.flatMap((e) => [e.from, e.to]));
+  for (const n of flow.nodes.filter((x) => x.pure)) assert.ok(ids.has(n.id), n.label);
+});

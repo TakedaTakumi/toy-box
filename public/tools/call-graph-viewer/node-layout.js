@@ -107,6 +107,35 @@ function outGroups(edges) {
   return groups.length === 1 ? [{ ...groups[0], label: '' }] : groups;
 }
 
+// 「準備」のノード（pure）を飛ばして、実行の辺をつなぎ直す。元の辺は、変数の流れの解析のために、flow に残る
+export function visibleEdges(nodes, edges) {
+  const pure = new Set(nodes.filter((n) => n.pure === true).map((n) => n.id));
+  const out = new Map();
+  for (const e of edges) {
+    if (!out.has(e.from)) out.set(e.from, []);
+    out.get(e.from).push(e);
+  }
+  // 準備のノードだけをたどって、最初に着く、準備でないノードの一覧
+  const resolve = (id, seen) => {
+    if (!pure.has(id)) return [id];
+    if (seen.has(id)) return [];
+    seen.add(id);
+    return (out.get(id) || []).flatMap((e) => resolve(e.to, seen));
+  };
+  const result = [];
+  const keys = new Set();
+  for (const e of edges) {
+    if (pure.has(e.from)) continue;
+    for (const to of resolve(e.to, new Set())) {
+      const key = `${e.from}|${to}|${str(e.kind)}|${str(e.label)}`;
+      if (keys.has(key)) continue;
+      keys.add(key);
+      result.push({ ...e, to });
+    }
+  }
+  return result;
+}
+
 // ノードの中身（座標は、ノードの左上を原点とする）を作る。
 // ピンの行：左は、実行の入口と、データの入力（条件・反復対象など）。右は、実行の出口と、データの出力（定義する変数）
 function draft(node, groups) {
@@ -123,7 +152,7 @@ function draft(node, groups) {
 
   // ピンの行。左：実行の入口と、データの入力（プルダウンは、識別子そのものの入力）。右：実行の出口と、データの出力（戻り値・定義する変数）
   const left = [];
-  if (node.kind !== 'start') left.push({ type: 'exec' });
+  if (node.kind !== 'start' && node.pure !== true) left.push({ type: 'exec' });
   for (const i of inputs) {
     const variable = isObj(i.variable) && typeof i.variable.binding === 'string' ? { name: str(i.variable.name), binding: i.variable.binding } : null;
     // フィールドのプルダウンは、候補をスロットが持つ（変数のように、スコープから求めない）
@@ -215,10 +244,14 @@ export function layoutNodes(flow, layoutFn) {
   const edges = flow.edges.filter((e) => e && typeof e === 'object' && seen.has(e.from) && seen.has(e.to));
   if (edges.length < flow.edges.length) warnings.push({ type: 'layout-edges', message: `存在しないノードへの矢印 ${flow.edges.length - edges.length} 本は、表示しません` });
 
+  const flowEdges = visibleEdges(nodes, edges);
   const drafts = new Map();
-  for (const n of nodes) drafts.set(n.id, draft(n, outGroups(edges.filter((e) => e.from === n.id))));
-  const items = nodes.map((n) => ({ id: n.id, width: drafts.get(n.id).width, height: drafts.get(n.id).height }));
-  const links = edges.map((e) => ({ from: e.from, to: e.to }));
+  for (const n of nodes) drafts.set(n.id, draft(n, n.pure === true ? [] : outGroups(flowEdges.filter((e) => e.from === n.id))));
+  const pureSet = new Set(nodes.filter((n) => n.pure === true).map((n) => n.id));
+  const size = (n) => ({ id: n.id, width: drafts.get(n.id).width, height: drafts.get(n.id).height });
+  // 配置の対象は、実行線のノード。準備のノードは、配置のあとに、使う側の近くへ置く
+  const items = nodes.filter((n) => !pureSet.has(n.id)).map(size);
+  const links = flowEdges.map((e) => ({ from: e.from, to: e.to }));
 
   let pos = null;
   if (typeof layoutFn === 'function') {
@@ -236,6 +269,52 @@ export function layoutNodes(flow, layoutFn) {
     }
   }
   if (!pos) pos = gridLayout(items);
+  pos = new Map(pos);
+
+  // 準備のノードを、使う側（値の線の行き先。無ければ、直前の実行線のノード）の左下に置く。ほかのノードと重ならないよう、下へずらす
+  if (pureSet.size) {
+    const consumerOf = new Map();
+    for (const w of arr(flow.dataWires)) {
+      if (!isObj(w) || !isObj(w.from) || !isObj(w.to) || w.kind === 'read') continue;
+      if (pureSet.has(w.from.node) && seen.has(w.to.node) && w.to.node !== w.from.node && !consumerOf.has(w.from.node)) consumerOf.set(w.from.node, w.to.node);
+    }
+    const prevOf = new Map();
+    for (const e of edges) if (!prevOf.has(e.to)) prevOf.set(e.to, e.from);
+    const dims = new Map(nodes.map((n) => [n.id, size(n)]));
+    const rects = [...pos.entries()].map(([id, p]) => ({ x: p.x, y: p.y, w: dims.get(id).width, h: dims.get(id).height }));
+    const GAP = 16;
+    const hit = (r, x, y, w, h) => r.x < x + w + GAP && x < r.x + r.w + GAP && r.y < y + h + GAP && y < r.y + r.h + GAP;
+    const anchorOf = (id) => {
+      let a = consumerOf.get(id);
+      if (!a) {
+        a = prevOf.get(id);
+        const guard = new Set();
+        while (a && pureSet.has(a) && !guard.has(a)) {
+          guard.add(a);
+          a = prevOf.get(a);
+        }
+      }
+      return a && pos.has(a) ? a : items.length ? items[0].id : null;
+    };
+    // 使う側が先に置かれるよう、後ろのノードから
+    for (const n of [...nodes].reverse()) {
+      if (!pureSet.has(n.id)) continue;
+      const a = anchorOf(n.id);
+      const { width: w, height: h } = dims.get(n.id);
+      const ap = a ? pos.get(a) : { x: 0, y: 0 };
+      const ad = a ? dims.get(a) : { width: 0, height: 0 };
+      // 使う側がなければ、直前のノードの結果を受けるものとして、その右下に置く
+      const x = consumerOf.has(n.id) ? ap.x - w - 50 : ap.x + ad.width + 40;
+      let y = ap.y + ad.height + GAP;
+      for (let guard = 0; guard < 500; guard++) {
+        const r = rects.find((q) => hit(q, x, y, w, h));
+        if (!r) break;
+        y = r.y + r.h + GAP;
+      }
+      pos.set(n.id, { x, y });
+      rects.push({ x, y, w, h });
+    }
+  }
 
   // プルダウンの候補：そのノードの位置でスコープに入っている変数と、その変数を定義するノード
   const bindings = isObj(flow.bindings) ? flow.bindings : {};
@@ -259,6 +338,7 @@ export function layoutNodes(flow, layoutFn) {
     placed.set(n.id, {
       id: n.id,
       kind: str(n.kind),
+      pure: n.pure === true,
       header: d.header,
       label: str(n.label),
       line: Number.isInteger(n.line) ? n.line : 1,
@@ -285,7 +365,7 @@ export function layoutNodes(flow, layoutFn) {
   }
 
   const wires = [];
-  edges.forEach((e, i) => {
+  flowEdges.forEach((e, i) => {
     const from = placed.get(e.from);
     const to = placed.get(e.to);
     const key = `${str(e.kind) || 'next'}|${str(e.label)}`;

@@ -6,7 +6,7 @@ import { parse as babelParse } from '@babel/parser';
 import { analyze, PARSER_OPTIONS } from '../public/tools/call-graph-viewer/analyze.js';
 import { buildFlow, MAX_FLOW_ARGS } from '../public/tools/call-graph-viewer/flow.js';
 import {
-  layoutNodes, wrapText, wirePath, wireCurve, gridLayout, makeDagreLayout,
+  layoutNodes, visibleEdges, wrapText, wirePath, wireCurve, gridLayout, makeDagreLayout,
   MIN_W, MAX_W, HEADER_H, MAX_BODY_LINES, MAX_CALL_ROWS,
 } from '../public/tools/call-graph-viewer/node-layout.js';
 import { program } from './flow-arbitraries.mjs';
@@ -365,4 +365,68 @@ test('フィールドのノードは、フィールドのプルダウンを持�
   assert.deepEqual(pin.options.map((o) => [o.name, o.kind, o.node]), [['items', 'field', m.nodes.find((n) => n.header === 'プロパティ代入: items').id], ['rate', 'field', null]]);
   assert.equal(pin.variable.binding, 'field:items');
   checkModel(m);
+});
+
+test('準備のノード（演算・配列・変数宣言など）は、実行ピンを持たず、実行線はそれを飛ばしてつながる', () => {
+  const m = layoutNodes(flowOf('function f(xs) { const c = new Cart(); for (const p of [100, 250]) { c.add(p); } if (c.total() > 0) { show(c); } }'), dagreLayout);
+  const execKinds = ['start', 'new', 'loop', 'method', 'branch', 'func', 'end'];
+  const pure = m.nodes.filter((n) => n.pure);
+  assert.deepEqual(pure.map((n) => n.kind).sort(), ['array', 'binop', 'declare']);
+  for (const n of pure) assert.deepEqual([n.inPin, n.outPins], [null, []]);
+  for (const n of m.nodes.filter((x) => !x.pure)) assert.ok(execKinds.includes(n.kind), n.kind);
+  const head = new Map(m.nodes.map((n) => [n.id, n.header]));
+  const exec = m.wires.filter((w) => ['next', 'true', 'false', 'loop'].includes(w.kind)).map((w) => `${head.get(w.from)}->${head.get(w.to)}`);
+  assert.ok(exec.includes('生成: Cart->ループ') || exec.some((e) => e.startsWith('生成: Cart->for-of')), exec.join(' / '));
+  assert.ok(exec.every((e) => !/変数宣言|配列|演算/.test(e)), exec.join(' / '));
+  checkModel(m);
+  checkNoOverlap(m);
+});
+
+test('準備のノードを飛ばした実行の辺は、準備でないノードの間の到達関係を変えない（ランダムな文の並び）', () => {
+  fc.assert(fc.property(program, (src) => {
+    let flow;
+    try {
+      flow = flowOf(src);
+    } catch {
+      return;
+    }
+    if (!flow.nodes.length) return;
+    const pureIds = new Set(flow.nodes.filter((n) => n.pure).map((n) => n.id));
+    const reach = (edges, from) => {
+      const out = new Map();
+      for (const e of edges) (out.get(e.from) || out.set(e.from, []).get(e.from)).push(e.to);
+      const seen = new Set();
+      const stack = [...(out.get(from) || [])];
+      while (stack.length) {
+        const id = stack.pop();
+        if (seen.has(id)) continue;
+        seen.add(id);
+        stack.push(...(out.get(id) || []));
+      }
+      return seen;
+    };
+    const shown = visibleEdges(flow.nodes, flow.edges);
+    for (const e of shown) assert.ok(!pureIds.has(e.from) && !pureIds.has(e.to));
+    for (const n of flow.nodes.filter((x) => !pureIds.has(x.id))) {
+      const before = [...reach(flow.edges, n.id)].filter((id) => !pureIds.has(id)).sort();
+      const after = [...reach(shown, n.id)].sort();
+      assert.deepEqual(after, before);
+    }
+    const m = layoutNodes(flow, dagreLayout);
+    checkModel(m);
+    checkNoOverlap(m);
+  }), { numRuns: 80 });
+});
+
+test('準備のノードの配置・入力が不正でも、例外を投げず、ノードは重ならない', () => {
+  assert.doesNotThrow(() => visibleEdges([], []));
+  assert.deepEqual(visibleEdges([{ id: 'a', pure: true }], [{ from: 'a', to: 'a', kind: 'next' }]), []);
+  // 準備のノードだけが循環していても、止まる
+  const nodes = [{ id: 's', kind: 'start' }, { id: 'p', pure: true }, { id: 'q', pure: true }];
+  const edges = [{ from: 's', to: 'p', kind: 'next' }, { from: 'p', to: 'q', kind: 'next' }, { from: 'q', to: 'p', kind: 'next' }];
+  assert.deepEqual(visibleEdges(nodes, edges), []);
+  const failing = () => { throw new Error('x'); };
+  const m = layoutNodes(flowOf('function f(a) { const v = a + 1; use(v * 2); }'), failing);
+  assert.ok(m.warnings.some((w) => w.type === 'layout-error'));
+  checkNoOverlap(m);
 });
