@@ -30,14 +30,18 @@ function checkInvariants(flow) {
   assert.equal(new Set(ids).size, ids.length);
   assert.ok(flow.nodes.length >= 2);
   assert.equal(flow.nodes[0].kind, 'start');
-  assert.equal(flow.nodes[flow.nodes.length - 1].kind, 'end');
+  const ends = flow.nodes.filter((n) => n.kind === 'end');
+  assert.ok(ends.length <= 1, '終了ノードが複数ある');
+  if (ends.length) assert.equal(flow.nodes[flow.nodes.length - 1].kind, 'end');
   const idSet = new Set(ids);
   for (const e of flow.edges) assert.ok(idSet.has(e.from) && idSet.has(e.to));
   const incoming = new Set(flow.edges.map((e) => e.to));
   const outgoing = new Set(flow.edges.map((e) => e.from));
   assert.ok(!incoming.has(flow.nodes[0].id), '開始に入る矢印がある');
-  assert.ok(!outgoing.has(flow.nodes[flow.nodes.length - 1].id), '終了から出る矢印がある');
-  for (const n of flow.nodes.slice(0, -1)) assert.ok(outgoing.has(n.id), `${n.label} から出る矢印が無い`);
+  for (const n of ends) assert.ok(!outgoing.has(n.id), '終了から出る矢印がある');
+  // 行き止まりにできるのは、終了と、return・throw・break・continue だけ
+  for (const n of flow.nodes) if (n.kind !== 'end') assert.ok(outgoing.has(n.id) || n.kind === 'jump', `${n.label} から出る矢印が無い`);
+  for (const e of flow.edges) assert.ok(!(flow.nodes.find((n) => n.id === e.from).kind === 'jump' && /^return\b/.test(flow.nodes.find((n) => n.id === e.from).label)), 'return から出る矢印がある');
   // 到達可能性を独立に計算して、unreachable の印と一致するか
   const adj = new Map();
   for (const e of flow.edges) (adj.get(e.from) || adj.set(e.from, []).get(e.from)).push(e.to);
@@ -122,11 +126,12 @@ test('try / catch / finally は、例外の矢印と、finally への合流を�
   checkInvariants(flow);
 });
 
-test('throw は、try の中なら catch へ、外なら終了へ、例外の矢印でつなぐ', () => {
+test('throw は、try の中なら catch へ例外の矢印でつなぐ。外なら終端になる', () => {
   const inTry = flowOf('function f() { try { throw new Error(); } catch (e) { a(); } }', 'f').flow;
   has(inTry, 'throw new Error();->catch (e)[exception:例外]');
   const outside = flowOf('function f() { throw new Error(); }', 'f').flow;
-  has(outside, 'throw new Error();->終了[exception:例外]');
+  assert.deepEqual(edgeList(outside), ['new Error()->throw new Error();[next]', '開始->new Error()[next]']);
+  assert.ok(!outside.nodes.some((n) => n.kind === 'end'));
   checkInvariants(inTry);
   checkInvariants(outside);
 });
@@ -138,9 +143,10 @@ test('ラベル付きの break / continue は、外側のループにつなが�
   checkInvariants(flow);
 });
 
-test('return の後ろの文は、到達できない印が付く。return は終了へつながる', () => {
+test('return の後ろの文は、到達できない印が付く。return は終端で、終了へはつながらない', () => {
   const { flow } = flowOf('function f() { a(); return 1; b(); }', 'f');
-  has(flow, 'return 1;->終了[next]');
+  assert.ok(!edgeList(flow).some((e) => e.startsWith('return 1;->')));
+  has(flow, 'b();->終了[next]');
   assert.equal(flow.nodes.find((n) => n.label === 'b();').unreachable, true);
   assert.equal(flow.nodes.find((n) => n.label === 'a();').unreachable, false);
   checkInvariants(flow);
@@ -148,7 +154,7 @@ test('return の後ろの文は、到達できない印が付く。return は終
 
 test('式だけのアロー関数は、式の中の呼び出しを取り出し、return のノードで受ける', () => {
   const { flow } = flowOf('const g = (x) => x + h(x);\nfunction h() {}', 'g');
-  assert.deepEqual(flow.nodes.map((n) => n.kind), ['start', 'func', 'binop', 'jump', 'end']);
+  assert.deepEqual(flow.nodes.map((n) => n.kind), ['start', 'func', 'binop', 'jump']);
   assert.equal(flow.nodes[3].label, 'return x + h(x)');
   assert.equal(flow.nodes[3].inputs[0].text, '‹x + h(x)›');
   assert.equal(flow.nodes[2].inputs[1].text, '‹h›');
@@ -302,7 +308,8 @@ test('ランダムに入れ子にした構文でも、制御フローの性質�
     fc.pre(count + 2 <= MAX_FLOW_NODES);
     const { flow } = flowOf(src, 'f');
     assert.deepEqual(flow.warnings, [], src);
-    assert.equal(flow.nodes.length, count + 2, src);
+    const hasEnd = flow.nodes.some((n) => n.kind === 'end');
+    assert.equal(flow.nodes.length, count + 1 + (hasEnd ? 1 : 0), src);
     checkInvariants(flow);
   }), { numRuns: 300 });
 });
@@ -645,7 +652,7 @@ test('this.名前 の読み出しは、フィールドのノードになり、�
   assert.equal(add.nodes[3].inputs[0].text, 'this');
 
   const total = flowOf(CART, 'Cart.total').flow;
-  assert.deepEqual(total.nodes.slice(1, -2).map((n) => n.kind + ':' + n.title), ['prop:items', 'func:sum', 'prop:rate', 'func:tax', 'binop:*']);
+  assert.deepEqual(total.nodes.slice(1, -1).map((n) => n.kind + ':' + n.title), ['prop:items', 'func:sum', 'prop:rate', 'func:tax', 'binop:*']);
   checkInvariants(total);
 });
 
@@ -662,11 +669,11 @@ test('this.名前 への代入・更新は、読み出しのノードにしな�
 });
 
 test('this.名前 は、実行されないことがある場所と、クラスの外でも、扱いが決まっている', () => {
-  assert.deepEqual(kinds(flowOf('class A { m(a) { return a && this.x; } }', 'A.m').flow), ['start', 'jump', 'end']);
+  assert.deepEqual(kinds(flowOf('class A { m(a) { return a && this.x; } }', 'A.m').flow), ['start', 'jump']);
   const outside = flowOf('function f() { return this.x; }', 'f').flow;
-  assert.deepEqual(kinds(outside), ['start', 'prop', 'jump', 'end']);
+  assert.deepEqual(kinds(outside), ['start', 'prop', 'jump']);
   assert.deepEqual(outside.nodes[1].inputs[0].options.map((o) => o.name), ['x']);
-  assert.deepEqual(kinds(flowOf('class A { m() { return this.a.b + this[k]; } }', 'A.m').flow), ['start', 'prop', 'binop', 'jump', 'end']);
+  assert.deepEqual(kinds(flowOf('class A { m() { return this.a.b + this[k]; } }', 'A.m').flow), ['start', 'prop', 'binop', 'jump']);
 });
 
 test('this.F の読み出しだけがフィールドのノードになる（ランダムな文の並び）', () => {
@@ -727,4 +734,47 @@ test('準備のノード（演算・配列・オブジェクト・フィール�
   // 準備のノードにも、実行の辺がつながっている（変数の定義が届く範囲を求めるため）
   const ids = new Set(flow.edges.flatMap((e) => [e.from, e.to]));
   for (const n of flow.nodes.filter((x) => x.pure)) assert.ok(ids.has(n.id), n.label);
+});
+
+// --- return・throw は終端 ---
+test('すべての経路が return・throw で終わる関数には、終了ノードが無い', () => {
+  for (const body of ['return 1;', 'if (x) { return 1; } else { throw e; }', 'switch (x) { case 1: return 1; default: return 2; }', 'try { return a(); } catch (e) { throw e; }']) {
+    const { flow } = flowOf(`function f(x) { ${body} }`, 'f');
+    assert.ok(!flow.nodes.some((n) => n.kind === 'end'), body);
+    checkInvariants(flow);
+  }
+});
+
+test('末尾まで到達する経路があるときだけ、終了ノードを置く。早期 return はそこへつながらない', () => {
+  const { flow } = flowOf('function f(x) { if (x) { return 1; } a(); }', 'f');
+  assert.equal(flow.nodes.filter((n) => n.kind === 'end').length, 1);
+  has(flow, 'a();->終了[next]');
+  assert.ok(!edgeList(flow).some((e) => e.startsWith('return 1;->')));
+  checkInvariants(flow);
+  const noReturn = flowOf('function g() { a(); }', 'g').flow;
+  assert.equal(noReturn.nodes.filter((n) => n.kind === 'end').length, 1);
+});
+
+test('try の中の throw は、これまでどおり catch へつながり、finally を通る return も終端になる', () => {
+  const { flow } = flowOf('function f() { try { throw e; } catch (x) { return 1; } finally { a(); } }', 'f');
+  has(flow, 'throw e;->catch (x)[exception:例外]');
+  checkInvariants(flow);
+});
+
+test('return の題は、戻り値の型の注釈があればそれを含む', () => {
+  const typed = flowOf('function f(): number { return 1; }', 'f').flow.nodes.find((n) => n.kind === 'jump');
+  assert.equal(typed.title, 'return: number');
+  const plain = flowOf('function f() { return 1; }', 'f').flow.nodes.find((n) => n.kind === 'jump');
+  assert.equal(plain.title, 'return');
+});
+
+test('末尾に return を並べたランダムな関数でも、終了ノードの有無と行き止まりの性質が成り立つ', () => {
+  const stmt = fc.constantFrom('a();', 'return 1;', 'throw e;', 'if (x) { return 2; }', 'if (x) { a(); } else { return 3; }', 'while (x) { break; }');
+  fc.assert(fc.property(fc.array(stmt, { maxLength: 8 }), (list) => {
+    const { flow } = flowOf(`function f(x) { ${list.join(' ')} }`, 'f');
+    checkInvariants(flow);
+    const endEdges = flow.edges.filter((e) => flow.nodes.find((n) => n.id === e.to).kind === 'end');
+    const hasEnd = flow.nodes.some((n) => n.kind === 'end');
+    assert.equal(hasEnd, endEdges.length > 0);
+  }), { numRuns: 150 });
 });

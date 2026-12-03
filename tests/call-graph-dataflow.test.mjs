@@ -31,13 +31,12 @@ function wires(flow) {
 }
 const dataOnly = (flow) => wires({ ...flow, dataWires: flow.dataWires.filter((w) => w.kind === 'read') });
 
-test('関数の引数は、開始ノードの出力になり、読む文につながる。戻り値は、終了ノードに集まる', () => {
+test('関数の引数は、開始ノードの出力になり、読む文につながる。戻り値は、return ノードの入力になる', () => {
   const flow = flowOf('function f(x, y) { return x + y; }');
   assert.deepEqual(flow.nodes[0].outputs.map((o) => o.name), ['x', 'y']);
   assert.deepEqual(wires(flow), [
     'x: 開始.x -> x + y.左辺',
     'y: 開始.y -> x + y.右辺',
-    '戻り値: return x + y;.戻り値 -> 終了.戻り値',
   ]);
 });
 
@@ -153,7 +152,7 @@ test('プロパティへの代入や中身の変更は、変数の定義にし�
   assert.ok(wires(flow).some((w) => w.startsWith('xs: 開始.xs -> xs.push(2);') && w.endsWith('.対象:xs')));
 });
 
-test('型は、注釈と初期値から分かる範囲で付く。戻り値の型は、終了ノードに付く', () => {
+test('型は、注釈と初期値から分かる範囲で付く。戻り値の型は、return ノードの題に付く', () => {
   const flow = flowOf('function f(a: number, c: Cart): string { const x = new Cart(); const n = 1; const s = `t`; const b = true; const u = g(); return "a"; }');
   assert.deepEqual(flow.nodes[0].outputs.map((o) => [o.name, o.type]), [['a', 'number'], ['c', 'Cart']]);
   const types = Object.fromEntries(flow.nodes.flatMap((n) => n.outputs.filter((o) => o.binding)).map((o) => [o.name, o.type]));
@@ -162,7 +161,7 @@ test('型は、注釈と初期値から分かる範囲で付く。戻り値の�
   assert.equal(types.s, 'string');
   assert.equal(types.b, 'boolean');
   assert.equal(types.u, null);
-  assert.equal(flow.nodes[flow.nodes.length - 1].inputs[0].text, 'string');
+  assert.equal(flow.nodes.find((n) => n.kind === 'jump').title, 'return: string');
 });
 
 test('switch の判定値・case の値と、case の中の宣言のスコープ', () => {
@@ -177,7 +176,7 @@ test('throw の式と、return のない式本体のアロー関数', () => {
   const flow = flowOf('function f(e) { throw e; }');
   assert.deepEqual(wires(flow), ['e: 開始.e -> throw e;.例外']);
   const arrow = flowOf('const f = (a, b) => a * b;');
-  assert.deepEqual(wires(arrow), ['a: 開始.a -> a * b.左辺', 'b: 開始.b -> a * b.右辺', '戻り値: return a * b.戻り値 -> 終了.戻り値']);
+  assert.deepEqual(wires(arrow), ['a: 開始.a -> a * b.左辺', 'b: 開始.b -> a * b.右辺']);
 });
 
 test('トップレベルの変数も、流れを追える', () => {
@@ -259,7 +258,7 @@ test('buildDataflow は、壊れた入力でも例外を投げない', () => {
   const edges = [{ from: 'a', to: 'b' }, { from: 'b', to: 'c' }, { from: 'x', to: 'b' }, { from: 'b', to: 'x' }, { from: 'd', to: 'c' }];
   const { wires: w } = buildDataflow(nodes, edges);
   assert.ok(w.some((x) => x.from.node === 'a' && x.to.node === 'b' && x.name === 'x'));
-  assert.ok(w.some((x) => x.kind === 'return' && x.from.node === 'd' && x.to.node === 'c'));
+  assert.ok(!w.some((x) => x.kind === 'return'));
   assert.deepEqual(buildDataflow([], []).wires, []);
 });
 

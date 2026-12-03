@@ -281,7 +281,7 @@ test('gridLayout は、すべてのノードに有限の座標を割り当てる
   for (const p of pos.values()) assert.ok(Number.isFinite(p.x) && Number.isFinite(p.y));
 });
 
-test('変数は、左右のデータピンになる。引数と定義は右の出力、条件・反復対象・戻り値は左の入力', () => {
+test('変数は、左右のデータピンになる。引数と定義は右の出力、条件・反復対象・return の値は左の入力', () => {
   const m = modelOf('function f(xs: number[], n: number): number { let s = 0; for (const v of xs) { if (v > n) { s += v; } } return s; }');
   const labels = (n, side) => n[side].map((p) => p.label);
   assert.deepEqual(labels(m.nodes[0], 'dataOut'), ['xs: number[]', 'n: number']);
@@ -289,7 +289,8 @@ test('変数は、左右のデータピンになる。引数と定義は右の�
   assert.deepEqual(labels(m.nodes.find((n) => n.header === 'for-of'), 'dataIn'), ['反復対象 ▾ xs']);
   assert.deepEqual(labels(m.nodes.find((n) => n.header === 'for-of'), 'dataOut'), ['v']);
   assert.deepEqual(labels(m.nodes.find((n) => n.header === 'if'), 'dataIn'), ['条件: ‹v > n›']);
-  assert.deepEqual(labels(m.nodes[m.nodes.length - 1], 'dataIn'), ['戻り値: number']);
+  assert.deepEqual(labels(m.nodes[m.nodes.length - 1], 'dataIn'), ['値 ▾ s']);
+  assert.equal(m.nodes[m.nodes.length - 1].header, 'return: number');
   for (const n of m.nodes) {
     for (const p of n.dataIn) assert.equal(p.x, n.x);
     for (const p of n.dataOut) assert.equal(p.x, n.x + n.width);
@@ -298,13 +299,13 @@ test('変数は、左右のデータピンになる。引数と定義は右の�
   checkNoOverlap(m);
 });
 
-test('配線は、値の受け渡し（value）・変数の定義元（read）・戻り値（return）に分かれ、ピンの座標につながる', () => {
+test('配線は、値の受け渡し（value）・変数の定義元（read）に分かれ、ピンの座標につながる', () => {
   const flow = flowOf('function f(c) { const t = g(c.size()); return t; }');
   const m = layoutNodes(flow, dagreLayout);
   const kinds = (k) => m.wires.filter((w) => w.kind === k).map((w) => w.name).sort();
   assert.deepEqual(kinds('value'), ['', '']);
   assert.deepEqual(kinds('read'), ['c', 't']);
-  assert.deepEqual(kinds('return'), ['戻り値']);
+  assert.deepEqual(kinds('return'), []);
   const byId = new Map(m.nodes.flatMap((n) => [...n.dataIn, ...n.dataOut]).map((p) => [p.id, p]));
   for (const w of m.wires.filter((x) => x.kind === 'value' || x.kind === 'read' || x.kind === 'return')) assert.ok(byId.has(w.fromPin) && byId.has(w.toPin));
   checkModel(m);

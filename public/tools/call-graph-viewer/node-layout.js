@@ -150,7 +150,7 @@ function draft(node, groups) {
   const nestedMore = Math.max(0, (Number.isInteger(node.nestedMore) ? node.nestedMore : 0) + Math.max(0, nested.length - MAX_CALL_ROWS));
   if (nestedMore > 0) rows.push({ type: 'more', text: `ほか ${nestedMore} 件の関数` });
 
-  // ピンの行。左：実行の入口と、データの入力（プルダウンは、識別子そのものの入力）。右：実行の出口と、データの出力（戻り値・定義する変数）
+  // ピンの行。左：実行の入口と、データの入力（プルダウンは、識別子そのものの入力）。右：実行の出口と、データの出力（呼び出しの戻り値・定義する変数）
   const left = [];
   if (node.kind !== 'start' && node.pure !== true) left.push({ type: 'exec' });
   for (const i of inputs) {
@@ -396,7 +396,7 @@ export function layoutNodes(flow, layoutFn) {
       return;
     }
     const curve = wireCurve(out.x, out.y, to.x, to.y, true);
-    wires.push({ id: `dw${i}`, from: w.from.node, to: w.to.node, fromPin, toPin, kind: w.kind === 'return' ? 'return' : w.kind === 'read' ? 'read' : 'value', name: str(w.name), d: curve.d, points: curve.points });
+    wires.push({ id: `dw${i}`, from: w.from.node, to: w.to.node, fromPin, toPin, kind: w.kind === 'read' ? 'read' : 'value', name: str(w.name), d: curve.d, points: curve.points });
   });
   if (skipped > 0) warnings.push({ type: 'layout-data', message: `表示できないピンへの変数の配線 ${skipped} 本は、表示しません` });
 

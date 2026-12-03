@@ -114,7 +114,6 @@ export function buildFlow(source, parse, range, options = {}) {
   const warnings = [];
   const nodes = [];
   const edges = [];
-  const exits = [];
   const frames = [];
   let truncated = false;
   let depthExceeded = false;
@@ -408,8 +407,8 @@ export function buildFlow(source, parse, range, options = {}) {
 
   // ノードの情報を作る。
   // specs: 入力スロットにする式（{ role, expr | exprs | text | targetOf, direct, optional?, patternDefaults?, targets?, mode?, run? }）。direct は、式の中で取り出した操作（その結果の配線を受ける）
-  // opts: { defs（このノードが定義する変数）, retOut（return の戻り値の出力）, result（呼び出しの戻り値の出力）, selfCall, meta, roots }
-  const makeInfo = (specs, { defs = [], retOut = false, result = null, selfCall = null, meta = {}, roots = null } = {}) => {
+  // opts: { defs（このノードが定義する変数）, result（呼び出しの戻り値の出力）, selfCall, meta, roots }
+  const makeInfo = (specs, { defs = [], result = null, selfCall = null, meta = {}, roots = null } = {}) => {
     const slots = [];
     const defMap = new Map(defs.map((d) => [d.binding, d]));
     const ctx = { depth: 0, exceeded: false, nested: 0 };
@@ -459,7 +458,6 @@ export function buildFlow(source, parse, range, options = {}) {
     const inline = scanInline(scanRoots, allSkip);
     const outputs = [...defMap.values()].map((d, i) => ({ id: `o${i}`, name: d.name, type: d.type || null, binding: d.binding }));
     if (result) outputs.push({ id: 'r', name: '戻り値', type: result.type || null, binding: null, special: 'result' });
-    if (retOut) outputs.push({ id: 'ret', name: '戻り値', binding: null, special: 'return' });
     return {
       ...meta,
       calls: [...(selfCall ? [selfCall] : []), ...inline.calls],
@@ -743,15 +741,13 @@ export function buildFlow(source, parse, range, options = {}) {
         const isContinue = node.type === 'ContinueStatement';
         const f = findFrame(node.label ? node.label.name : null, isContinue);
         if (f) (isContinue ? f.continues : f.breaks).push({ from: n.id });
-        else exits.push({ from: n.id });
         return [];
       }
       case 'ReturnStatement': {
         const lw = lowerPlan(planOps(node.argument), preds);
-        const n = addNode('jump', clip(slice(node)), node, makeInfo(condSpecs(node.argument, lw, '値'), { retOut: true, meta: { title: 'return' } }), lw.preds);
-        if (!n) return lw.preds;
-        exits.push({ from: n.id });
-        return [];
+        // return は、実行の出口を持たない終端
+        const n = addNode('jump', clip(slice(node)), node, makeInfo(condSpecs(node.argument, lw, '値'), { meta: { title: returnTitle } }), lw.preds);
+        return n ? [] : lw.preds;
       }
       case 'ThrowStatement': {
         const lw = lowerPlan(planOps(node.argument), preds);
@@ -759,7 +755,6 @@ export function buildFlow(source, parse, range, options = {}) {
         if (!n) return lw.preds;
         const t = findTryFrame();
         if (t) t.throws.push({ from: n.id, kind: 'exception', label: '例外' });
-        else exits.push({ from: n.id, kind: 'exception', label: '例外' });
         return [];
       }
       case 'TryStatement': {
@@ -832,6 +827,7 @@ export function buildFlow(source, parse, range, options = {}) {
   };
 
   let title;
+  let returnTitle = 'return';
   try {
     let stmts = [];
     let exprBody = null;
@@ -856,21 +852,22 @@ export function buildFlow(source, parse, range, options = {}) {
       }
     }
     scope = rootScope;
+    returnTitle = target.type !== 'Program' && target.returnType && target.returnType.typeAnnotation ? `return: ${clip(slice(target.returnType.typeAnnotation), 18)}` : 'return';
 
     const start = addNode('start', '開始', target, makeInfo([], { defs: startDefs, meta: { title: '開始' } }), [], true);
     let preds = [{ from: start.id }];
     if (exprBody) {
       const lw = lowerPlan(planOps(exprBody), preds);
-      const n = addNode('jump', clip(`return ${slice(exprBody)}`), exprBody, makeInfo(condSpecs(exprBody, lw, '値'), { retOut: true, meta: { title: 'return' } }), lw.preds);
+      const n = addNode('jump', clip(`return ${slice(exprBody)}`), exprBody, makeInfo(condSpecs(exprBody, lw, '値'), { meta: { title: returnTitle } }), lw.preds);
       preds = n ? [] : lw.preds;
-      if (n) exits.push({ from: n.id });
     } else {
       preds = seq(stmts, preds, 0);
     }
-    const returnType = target.type !== 'Program' && target.returnType && target.returnType.typeAnnotation ? clip(slice(target.returnType.typeAnnotation), 24) : '';
-    const endInfo = target.type === 'Program' ? noInfo : { ...noInfo, inputs: [{ id: 'ret', role: '戻り値', text: returnType, reads: [], values: [], isReturn: true }] };
-    const end = addNode('end', '終了', { loc: target.loc ? { start: target.loc.end, end: target.loc.end } : null }, endInfo, [...preds, ...exits], true);
-    end.line = endLineOf(target);
+    // 終了ノードは、末尾まで到達する経路があるときだけ置く（return・throw は、それ自身が終端）
+    if (preds.length > 0) {
+      const end = addNode('end', '終了', { loc: target.loc ? { start: target.loc.end, end: target.loc.end } : null }, noInfo, preds, true);
+      end.line = endLineOf(target);
+    }
   } catch (e) {
     warnings.push({ type: 'flow-error', message: `制御フローの作成を途中で打ち切りました: ${String((e && e.message) || e)}` });
   }
