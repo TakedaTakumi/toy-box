@@ -57,7 +57,7 @@ export function createNodeView(container, handlers = {}) {
       b.className = 'nv-menu-item';
       if (pin.variable && o.binding === pin.variable.binding) b.classList.add('current');
       b.textContent = `${o.name}${o.type ? `: ${o.type}` : ''}`;
-      b.title = o.node ? 'この変数を定義するノードへ移動' : '定義するノードがありません';
+      b.title = o.node ? (o.kind === 'field' ? 'この名前に代入するノードへ移動' : 'この変数を定義するノードへ移動') : (o.kind === 'field' ? 'この関数の中に、代入するノードがありません' : '定義するノードがありません');
       b.disabled = !o.node;
       b.addEventListener('click', () => {
         closeMenu();

@@ -24,6 +24,45 @@ const LOGICAL_ASSIGN = /^(\|\||&&|\?\?)=$/;
 const CALL_KINDS = new Set(['new', 'method', 'func']);
 const COMPARISONS = new Set(['==', '!=', '===', '!==', '<', '<=', '>', '>=', 'in', 'instanceof']);
 
+export const MAX_FLOW_FIELDS = 40;
+const MEMBER_FIELD_TYPES = new Set(['ClassProperty', 'ClassPrivateProperty', 'ClassAccessorProperty']);
+
+const memberName = (key) => (!key ? null : key.type === 'Identifier' ? key.name : key.type === 'PrivateName' && key.id ? `#${key.id.name}` : null);
+
+// target を含む、最も内側のクラスの、フィールド名（宣言したものと、this.名前 として使われているもの。メソッド名は除く）
+function classFieldNames(program, target) {
+  let cls = null;
+  const stack = [program];
+  while (stack.length) {
+    const n = stack.pop();
+    if (!n || typeof n.type !== 'string') continue;
+    if ((n.type === 'ClassDeclaration' || n.type === 'ClassExpression') && n.start <= target.start && n.end >= target.end && (!cls || n.start >= cls.start)) cls = n;
+    for (const c of childNodes(n)) stack.push(c);
+  }
+  if (!cls || !cls.body) return [];
+  const members = cls.body.body || [];
+  const methods = new Set();
+  const names = [];
+  const add = (name) => {
+    if (name && !names.includes(name) && names.length < MAX_FLOW_FIELDS) names.push(name);
+  };
+  for (const m of members) {
+    if ((m.type === 'ClassMethod' || m.type === 'ClassPrivateMethod') && !m.computed && m.kind === 'method') methods.add(memberName(m.key));
+  }
+  for (const m of members) if (MEMBER_FIELD_TYPES.has(m.type) && !m.computed) add(memberName(m.key));
+  const walk = [cls.body];
+  while (walk.length) {
+    const n = walk.pop();
+    if (n.type === 'MemberExpression' && !n.computed && n.object && n.object.type === 'ThisExpression') {
+      const name = memberName(n.property);
+      if (name && !methods.has(name)) add(name);
+    }
+    const kids = [...childNodes(n)];
+    for (let i = kids.length - 1; i >= 0; i--) walk.push(kids[i]);
+  }
+  return names;
+}
+
 const emptyFlow = (warnings, title = '') => ({ title, nodes: [], edges: [], dataWires: [], scopes: {}, bindings: {}, warnings });
 const emptyPlan = { ops: [], direct: [] };
 
@@ -132,6 +171,12 @@ export function buildFlow(source, parse, range, options = {}) {
         return [];
       }
       const down = (m, c) => walk(m, c, depth + 1);
+      // 代入・更新の対象は、値の読み出しではない。対象の中で評価される式（obj.x の obj や、[key]）だけを取り出す
+      const writeTargetOps = (target, c) => {
+        if (target.type === 'MemberExpression') return [...down(target.object, c), ...(target.computed ? down(target.property, c) : [])];
+        if (target.type === 'ArrayPattern' || target.type === 'ObjectPattern') return [];
+        return down(target, c);
+      };
       const operand = (role, expr, extra = {}) => ({ role, expr, ops: down(expr, false), ...extra });
       // 取り出す操作の数に上限がある。超えたら、この操作は取り出さず、中で取り出した操作を、外側へ渡す
       const extract = (node, kind, operands, extra = {}) => {
@@ -148,8 +193,18 @@ export function buildFlow(source, parse, range, options = {}) {
           return [...down(n.left, cond), ...down(n.right, true)];
         case 'ConditionalExpression':
           return [...down(n.test, cond), ...down(n.consequent, true), ...down(n.alternate, true)];
-        case 'AssignmentExpression':
-          return [...down(n.left, cond), ...down(n.right, cond || LOGICAL_ASSIGN.test(n.operator))];
+        case 'AssignmentExpression': {
+          const left = writeTargetOps(n.left, cond);
+          return [...left, ...down(n.right, cond || LOGICAL_ASSIGN.test(n.operator))];
+        }
+        case 'UpdateExpression':
+          return writeTargetOps(n.argument, cond);
+        case 'MemberExpression': {
+          if (cond || n.computed || !n.object || n.object.type !== 'ThisExpression') break;
+          const name = memberName(n.property);
+          if (!name) break;
+          return extract(n, 'prop', [], { fieldName: name });
+        }
         case 'AwaitExpression': {
           const d = down(n.argument, cond);
           if (d.length === 1 && d[0].node === n.argument && CALL_KINDS.has(d[0].kind)) d[0].awaitNode = n;
@@ -216,6 +271,7 @@ export function buildFlow(source, parse, range, options = {}) {
 
   const opName = (op) => {
     if (op.kind === 'binop' || op.kind === 'unop') return op.node.operator;
+    if (op.kind === 'prop') return op.fieldName;
     if (op.kind === 'array') return '配列';
     if (op.kind === 'object') return 'オブジェクト';
     const c = op.callee;
@@ -224,6 +280,7 @@ export function buildFlow(source, parse, range, options = {}) {
     return c.type === 'Identifier' ? c.name : c.type === 'Super' ? 'super' : 'import';
   };
   const opToken = (op) => {
+    if (op.kind === 'prop') return `‹${op.fieldName}›`;
     if (op.kind === 'array') return '‹[…]›';
     if (op.kind === 'object') return '‹{…}›';
     return `‹${op.kind === 'new' ? 'new ' : ''}${op.kind === 'binop' || op.kind === 'unop' ? clip(slice(op.node), 16) : opName(op)}›`;
@@ -286,6 +343,7 @@ export function buildFlow(source, parse, range, options = {}) {
       ...(info.title ? { title: info.title } : {}),
       ...(info.op ? { op: info.op } : {}),
       ...(info.awaited ? { awaited: true } : {}),
+      ...(info.field ? { field: info.field } : {}),
       line: lineOf(astNode),
       endLine: endLineOf(astNode),
       calls: info.calls.slice(0, MAX_FLOW_CALLS),
@@ -381,6 +439,10 @@ export function buildFlow(source, parse, range, options = {}) {
       selfCall: isCall(op) ? { text: calleeText(src, op.node).display, offset: callee && Number.isInteger(callee.start) ? callee.start : op.node.start } : null,
       meta: { title: opName(op), awaited: !!op.awaitNode },
     });
+    if (op.kind === 'prop') {
+      info.inputs = [{ id: 'i0', role: 'フィールド', text: op.fieldName, reads: [], values: [], variable: { name: op.fieldName, binding: `field:${op.fieldName}` } }];
+      info.outputs = [{ id: 'r', name: op.fieldName, type: null, binding: null, special: 'result' }];
+    }
     return addNode(op.kind, labels.get(op) || clip(slice(op.awaitNode || op.node)), op.node, info, preds);
   };
   const lowerPlan = (plan, preds, labels = new Map()) => {
@@ -435,6 +497,7 @@ export function buildFlow(source, parse, range, options = {}) {
     } else if (left.type === 'MemberExpression' || left.type === 'OptionalMemberExpression') {
       kind = 'setprop';
       meta.title = !left.computed && left.property.type === 'Identifier' ? left.property.name : '[…]';
+      if (!left.computed && left.object.type === 'ThisExpression' && memberName(left.property)) meta.field = memberName(left.property);
       specs.push({ role: '対象', expr: left.object, direct: leftDirect });
       if (left.computed) specs.push({ role: 'キー', expr: left.property });
     } else {
@@ -768,6 +831,23 @@ export function buildFlow(source, parse, range, options = {}) {
   if (truncated) warnings.push({ type: 'flow-node-limit', message: `ノードが多いため、先頭の ${maxNodes} 件だけ表示します` });
   if (depthExceeded) warnings.push({ type: 'flow-depth-limit', message: `深くネストした部分（深さ ${MAX_FLOW_DEPTH} 超）は表示しません` });
   if (dataDepthExceeded) warnings.push({ type: 'flow-depth-limit', message: '式の入れ子が深いため、一部の変数の読み書きを追っていません' });
+
+  // this.名前 の読み出しのプルダウン。候補は、クラスのフィールドと、この関数の中でその名前に代入するノード
+  const propNodes = nodes.filter((n) => n.kind === 'prop');
+  if (propNodes.length) {
+    const writers = new Map();
+    for (const n of nodes) if (n.kind === 'setprop' && n.field && !writers.has(n.field)) writers.set(n.field, n.id);
+    let classFields = [];
+    try {
+      classFields = target.type === 'Program' ? [] : classFieldNames(file.program, target);
+    } catch (e) {
+      warnings.push({ type: 'flow-error', message: `フィールドの一覧を作れませんでした: ${String((e && e.message) || e)}` });
+    }
+    for (const n of propNodes) {
+      const names = [n.inputs[0].variable.name, ...classFields.filter((f) => f !== n.inputs[0].variable.name)];
+      n.inputs[0].options = names.map((name) => ({ name, node: writers.get(name) || null }));
+    }
+  }
 
   // 入口から辿れないノード（return や throw の後ろなど）に印を付ける
   const out = new Map();
