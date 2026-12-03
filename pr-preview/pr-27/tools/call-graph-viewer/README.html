@@ -111,8 +111,8 @@
 </tr>
 <tr>
 <td>開始・終了</td>
-<td>終了：戻り値（型の注釈があれば、その型）</td>
-<td>開始：関数の引数（<code>xs: number[]</code>）</td>
+<td>なし</td>
+<td>開始：関数の引数（<code>xs: number[]</code>）。終了は、末尾まで到達する経路があるときだけ置く</td>
 </tr>
 <tr>
 <td>式・クラス・import・関数宣言（灰）</td>
@@ -135,7 +135,6 @@
 <li><strong>配線</strong><ul>
 <li>値の受け渡し（青い実線）：取り出した操作（呼び出し・演算・配列など）の結果 → それを受け取る入力。常に表示する</li>
 <li>変数の定義元（薄い青）：プルダウン・式で読む変数に、どの宣言・代入の値が届くか（再代入・<code>if/else</code> の合流・ループでの更新を追う）。<strong>常時は表示せず</strong>、ノードを選んだときに、そのノードの配線を表示する。「変数の定義元の配線を常に表示」のチェックで、常時表示にできる</li>
-<li>戻り値（青い点線）：<code>return</code> の値 → 終了ノード</li>
 <li>後ろ向きの配線（ループの戻りなど）は、ノードの下へ回り込む</li>
 </ul>
 </li>
@@ -187,7 +186,7 @@
 <li>制御の構文：<code>if</code>・<code>switch</code>・<code>case</code>、<code>for</code>・<code>while</code>・<code>do-while</code>・<code>for-in</code>・<code>for-of</code>、<code>try</code>・<code>catch</code>・<code>finally</code>、<code>return</code>・<code>throw</code>・<code>break</code>・<code>continue</code>（ラベル付きを含む）。操作のノードは、上の「ノードの種類」のとおり</li>
 <li>式の中の分岐（<code>?:</code>・<code>&amp;&amp;</code>・<code>||</code>・<code>??</code>）は、分けずに、その文の 1 ノードとして扱う</li>
 <li><code>await</code>・<code>yield</code> は、その文の一部として扱う（非同期の順序は表さない）</li>
-<li><code>try</code> の中の <code>throw</code> は <code>catch</code> へ、それ以外は終了へつなぐ。呼び出しが投げる例外は、<code>try</code> から <code>catch</code> への 1 本の矢印で表す</li>
+<li><code>return</code> と、<code>try</code> の外の <code>throw</code> は、実行の出口を持たない終端のノードで、終了ノードへはつながない（<code>return</code> の題は、戻り値の型の注釈があれば <code>return: number</code>）。<code>try</code> の中の <code>throw</code> は <code>catch</code> へつなぐ。呼び出しが投げる例外は、<code>try</code> から <code>catch</code> への 1 本の矢印で表す</li>
 <li><code>finally</code> は、正常終了と例外の経路だけにつなぐ。<code>return</code>・<code>break</code> が <code>finally</code> を通る経路は表さない</li>
 <li>コールバックは、何回・どの順で呼ばれるかを表さない</li>
 <li>暗黙のコンストラクタと外部ノードは、本体がないので、中に入れない</li>

@@ -276,7 +276,7 @@ export function createNodeView(container, handlers = {}) {
     nodeEls.clear();
     wireEls = [];
     for (const w of next.wires) {
-      const isData = w.kind === 'value' || w.kind === 'read' || w.kind === 'return';
+      const isData = w.kind === 'value' || w.kind === 'read';
       const path = el('path', { class: `nv-wire wire-${w.kind}`, d: w.d });
       if (isData && w.name) path.append(el('title', {}, w.name));
       (isData ? dataWiresG : wiresG).append(path);

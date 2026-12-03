@@ -1,7 +1,6 @@
 // 制御フローの上で、値の流れを求める。
 // - 値の受け渡し（kind: 'value'）：取り出した呼び出し・生成の結果 → それを受け取る入力
 // - 変数の定義元（kind: 'read'）：「この読み出しに届く値は、どの宣言・代入か」（到達定義）を、定義のピン → 読むピンの配線にする
-// - 戻り値（kind: 'return'）：return の値 → 終了ノード
 // DOM にもパーサにも依存しない
 
 export const MAX_DATA_WIRES = 3000;
@@ -96,13 +95,6 @@ export function buildDataflow(nodes, edges) {
         if (!set) continue;
         for (const d of set) add(defInfo.get(d), { node: n.id, pin: slot.id }, r.name, 'read');
       }
-    }
-  }
-  // return の戻り値を、終了ノードの戻り値のピンに集める
-  const end = nodes.find((n) => n.kind === 'end');
-  if (end && (end.inputs || []).some((i) => i.id === 'ret')) {
-    for (const n of nodes) {
-      if ((n.outputs || []).some((o) => o.special === 'return')) add({ node: n.id, pin: 'ret' }, { node: end.id, pin: 'ret' }, '戻り値', 'return');
     }
   }
   if (truncated) warnings.push({ type: 'dataflow-limit', message: `変数の配線が多いため、先頭の ${MAX_DATA_WIRES} 本だけ表示します` });
