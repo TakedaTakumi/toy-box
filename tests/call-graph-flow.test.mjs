@@ -191,7 +191,7 @@ test('呼び出しは、評価順に独立したノードになり、各ノー�
 test('入れ子の関数は、1 つのノードに畳み、その範囲から制御フローに入れる', () => {
   const src = 'function f(xs) {\n  xs.forEach((y) => { if (y) a(y); });\n  function inner() { b(); }\n}';
   const { r, flow } = flowOf(src, 'f');
-  const callback = flow.nodes.find((n) => n.label.startsWith('xs.forEach'));
+  const callback = flow.nodes.find((n) => n.kind === 'closure');
   assert.equal(callback.nested.length, 1);
   assert.equal(callback.nested[0].label, 'ƒ (2行目)');
   const inner = flow.nodes.find((n) => n.kind === 'nested');
@@ -201,7 +201,8 @@ test('入れ子の関数は、1 つのノードに畳み、その範囲から制
   checkInvariants(cbFlow);
   assert.ok(cbFlow.nodes.some((n) => n.kind === 'branch'));
   // 入れ子の関数の中の呼び出しは、外側のノードに混ざらない
-  assert.deepEqual(callback.calls.map((c) => c.text), ['xs.forEach']);
+  assert.deepEqual(callback.calls.map((c) => c.text), []);
+  assert.deepEqual(flow.nodes.find((n) => n.title === 'forEach').calls.map((c) => c.text), ['xs.forEach']);
   assert.equal(r.nodes.some((n) => n.name === 'inner'), true);
 });
 
@@ -412,9 +413,10 @@ test('実行されないことがある呼び出し（&& || ?? ?: ?.）は、取
 
 test('入れ子の関数の中の呼び出しは、取り出さない（その関数の中で扱う）', () => {
   const { flow } = flowOf('function f(xs) { xs.forEach((y) => { use(y); }); }', 'f');
-  assert.deepEqual(flow.nodes.slice(1, 2).map((n) => n.kind), ['method']);
+  assert.deepEqual(flow.nodes.slice(1, 3).map((n) => n.kind), ['closure', 'method']);
   assert.ok(!flow.nodes.some((n) => n.title === 'use'));
   assert.equal(flow.nodes[1].nested.length, 1);
+  assert.equal(flow.nodes[2].nested.length, 0);
 });
 
 test('await は、呼び出しのノードに付ける。await する式が呼び出しでなければ、式のノード', () => {
@@ -676,4 +678,43 @@ test('this.F の読み出しだけがフィールドのノードになる（ラ�
     assert.equal(flow.nodes.filter((n) => n.kind === 'prop').length, list.filter(([k]) => k === 'read').length);
     assert.equal(flow.nodes.filter((n) => n.kind === 'setprop' || n.kind === 'update').length, list.filter(([k]) => k === 'write' || k === 'inc' || k === 'addAssign').length);
   }), { numRuns: 150 });
+});
+
+// --- 関数値（クロージャ） ---
+test('関数式・アロー関数は、関数値のノードになり、捕獲する外側の変数を入力にして、受け取る側へ配線される', () => {
+  const { flow } = flowOf('function f(xs, k, m) { const ys = xs.map((x) => x * k + m); }', 'f');
+  assert.deepEqual(kinds(flow), ['start', 'closure', 'method', 'declare', 'end']);
+  const [fn, map] = [flow.nodes[1], flow.nodes[2]];
+  assert.deepEqual(fn.inputs.map((i) => `${i.role}:${i.text}`), ['捕獲:k, m']);
+  assert.deepEqual(fn.inputs[0].reads.map((r) => r.name), ['k', 'm']);
+  assert.deepEqual(fn.outputs.map((o) => [o.name, o.special]), [['関数', 'result']]);
+  assert.equal(fn.nested.length, 1);
+  assert.deepEqual(map.inputs.map((i) => `${i.role}:${i.text}`), ['対象:xs', '引数:‹ƒ›']);
+  assert.deepEqual(map.inputs.map((i) => i.reads.map((r) => r.name)), [['xs'], []]);
+  assert.deepEqual(valueWires(flow).slice(0, 1), [`${fn.label}->${map.label}`]);
+  // 捕獲する変数がなければ、入力は無い
+  assert.deepEqual(flowOf('function f(xs) { xs.map((x) => x + 1); }', 'f').flow.nodes[1].inputs, []);
+});
+
+test('関数値は、実行されないことがある場所と、オブジェクトの中・宣言の初期値でも、扱いが決まっている', () => {
+  assert.deepEqual(kinds(flowOf('function f(c) { const g = c && (() => 1); }', 'f').flow), ['start', 'declare', 'end']);
+  assert.deepEqual(kinds(flowOf('function f() { const g = function named() { return 1; }; }', 'f').flow), ['start', 'closure', 'declare', 'end']);
+  assert.equal(flowOf('function f() { const g = function named() { return 1; }; }', 'f').flow.nodes[1].title, 'named');
+  assert.deepEqual(kinds(flowOf('function f(k) { const o = { run: () => k, id: 1 }; }', 'f').flow), ['start', 'closure', 'object', 'declare', 'end']);
+  assert.deepEqual(kinds(flowOf('function f() { (function () { a(); })(); }', 'f').flow), ['start', 'closure', 'expr', 'end']);
+  // 関数宣言と、クラス・オブジェクトのメソッドは、関数値のノードにしない
+  assert.deepEqual(kinds(flowOf('function f() { function g() {} const o = { m() {} }; }', 'f').flow), ['start', 'nested', 'object', 'declare', 'end']);
+});
+
+test('関数値のノードは、外側の関数ごとに、一番外側のものだけができる（ランダムな文の並び）', () => {
+  const stmt = fc.constantFrom('cb', 'fe', 'plain');
+  fc.assert(fc.property(fc.array(stmt, { maxLength: 10 }), (list) => {
+    const body = list.map((k) => ({ cb: 'use(() => { inner(() => 1); });', fe: 'const g = function () { return k; };', plain: 'use(1);' })[k]).join(' ');
+    const { flow } = flowOf(`function f(k) { ${body} }`, 'f');
+    checkInvariants(flow);
+    const closures = flow.nodes.filter((n) => n.kind === 'closure');
+    assert.equal(closures.length, list.filter((k) => k !== 'plain').length);
+    for (const c of closures) assert.equal(c.nested.length, 1);
+    assert.ok(!flow.nodes.some((n) => n.title === 'inner'));
+  }), { numRuns: 100 });
 });

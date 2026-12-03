@@ -165,7 +165,7 @@ test('ラベルが長い式の入力は、クリップされ、ノードの幅�
 
 test('入れ子の関数は、行として載せる', () => {
   const m = modelOf('function f(xs) { xs.forEach((y) => { a(y); }); }');
-  const n = m.nodes.find((x) => x.header === 'メソッド: forEach');
+  const n = m.nodes.find((x) => x.header.startsWith('関数値'));
   assert.deepEqual(n.rows.filter((r) => r.type === 'nested').map((r) => r.text), ['ƒ (1行目)']);
   checkModel(m);
 });

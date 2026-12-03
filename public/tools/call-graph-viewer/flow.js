@@ -165,7 +165,15 @@ export function buildFlow(source, parse, range, options = {}) {
     if (!root) return emptyPlan;
     const ops = [];
     const walk = (n, cond, depth = 0) => {
-      if (!n || typeof n.type !== 'string' || FUNCTION_TYPES.has(n.type)) return [];
+      if (!n || typeof n.type !== 'string') return [];
+      if (FUNCTION_TYPES.has(n.type)) {
+        // 関数式・アロー関数は、実行されないことがあるとき以外は、関数値のノードにする（中は、別の図）
+        if (cond || (n.type !== 'FunctionExpression' && n.type !== 'ArrowFunctionExpression')) return [];
+        if (ops.length >= MAX_FLOW_OPS) return [];
+        const op = { node: n, kind: 'closure', callee: null, objOps: [], argOps: [], operands: [], awaitNode: null };
+        ops.push(op);
+        return [op];
+      }
       if (depth > MAX_FLOW_DEPTH) {
         dataDepthExceeded = true;
         return [];
@@ -272,6 +280,7 @@ export function buildFlow(source, parse, range, options = {}) {
   const opName = (op) => {
     if (op.kind === 'binop' || op.kind === 'unop') return op.node.operator;
     if (op.kind === 'prop') return op.fieldName;
+    if (op.kind === 'closure') return closureName(op.node);
     if (op.kind === 'array') return '配列';
     if (op.kind === 'object') return 'オブジェクト';
     const c = op.callee;
@@ -281,11 +290,13 @@ export function buildFlow(source, parse, range, options = {}) {
   };
   const opToken = (op) => {
     if (op.kind === 'prop') return `‹${op.fieldName}›`;
+    if (op.kind === 'closure') return '‹ƒ›';
     if (op.kind === 'array') return '‹[…]›';
     if (op.kind === 'object') return '‹{…}›';
     return `‹${op.kind === 'new' ? 'new ' : ''}${op.kind === 'binop' || op.kind === 'unop' ? clip(slice(op.node), 16) : opName(op)}›`;
   };
   const isCall = (op) => CALL_KINDS.has(op.kind);
+  const closureName = (fn) => (fn.id && fn.id.name ? fn.id.name : `ƒ (${lineOf(fn)}行目)`);
 
   // 式のソースを、取り出した操作の跡に目印（‹total›）を置いたテキストにする
   const textOf = (expr, direct) => {
@@ -398,6 +409,7 @@ export function buildFlow(source, parse, range, options = {}) {
         }
       }
       slot.text = clip(text, MAX_FLOW_SLOT_LABEL);
+      if (sp.capture) slot.capture = true;
       if (sp.run) sp.run(slot, hooks, ctx);
       else if (sp.targetOf) scanTarget(sp.targetOf, scope, slot, hooks, ctx, sp.mode || 'assign');
       else if (sp.exprs) for (const e of sp.exprs) scanData(e, scope, slot, hooks, ctx);
@@ -407,6 +419,7 @@ export function buildFlow(source, parse, range, options = {}) {
       slots.push(slot);
     }
     if (ctx.exceeded) dataDepthExceeded = true;
+    for (const slot of slots) if (slot.capture) slot.text = clip(slot.reads.map((r) => r.name).join(', '), MAX_FLOW_SLOT_LABEL);
 
     const scanRoots = roots || specs.flatMap((sp) => sp.exprs || (sp.expr ? [sp.expr] : []));
     const inline = scanInline(scanRoots, allSkip);
@@ -434,11 +447,14 @@ export function buildFlow(source, parse, range, options = {}) {
       specs.push({ role: '引数', text: `ほか ${args.length - MAX_FLOW_ARGS} 件`, exprs: args.slice(MAX_FLOW_ARGS), direct: op.argOps.slice(MAX_FLOW_ARGS).flatMap(directOf) });
     }
     const callee = op.callee;
+    // 関数値は、本体で読む外側の変数（捕獲する変数）を、1 つの入力にする。本体の中は、別の図で見る
+    if (op.kind === 'closure') specs.push({ role: '捕獲', expr: op.node, optional: true, capture: true, direct: [] });
     const info = makeInfo(specs, {
       result: { type: op.kind === 'new' ? opName(op) : op.resultType || null },
       selfCall: isCall(op) ? { text: calleeText(src, op.node).display, offset: callee && Number.isInteger(callee.start) ? callee.start : op.node.start } : null,
       meta: { title: opName(op), awaited: !!op.awaitNode },
     });
+    if (op.kind === 'closure') info.outputs = [{ id: 'r', name: '関数', type: null, binding: null, special: 'result' }];
     if (op.kind === 'prop') {
       info.inputs = [{ id: 'i0', role: 'フィールド', text: op.fieldName, reads: [], values: [], variable: { name: op.fieldName, binding: `field:${op.fieldName}` } }];
       info.outputs = [{ id: 'r', name: op.fieldName, type: null, binding: null, special: 'result' }];

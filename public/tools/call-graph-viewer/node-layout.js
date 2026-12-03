@@ -14,7 +14,7 @@ export const MAX_CALL_ROWS = 4;
 export const MAX_ARG_ROWS = 4;
 
 const HEADERS = {
-  start: '開始', end: '終了', new: '生成', method: 'メソッド', func: '関数', binop: '演算', unop: '単項演算', array: '配列', object: 'オブジェクト', prop: 'フィールド', declare: '変数宣言', assign: '代入', update: '更新', setprop: 'プロパティ代入',
+  start: '開始', end: '終了', new: '生成', method: 'メソッド', func: '関数', binop: '演算', unop: '単項演算', array: '配列', object: 'オブジェクト', prop: 'フィールド', closure: '関数値', declare: '変数宣言', assign: '代入', update: '更新', setprop: 'プロパティ代入',
   expr: '式', class: 'クラス', import: 'import', nested: '関数宣言', branch: '分岐', loop: 'ループ', jump: '移動', try: 'try', catch: 'catch', finally: 'finally', case: 'case',
 };
 const EDGE_RANK = { true: 0, false: 1, next: 2, fallthrough: 3, loop: 4, exception: 5 };
@@ -73,6 +73,7 @@ function headerOf(node) {
     case 'object':
       return HEADERS[node.kind];
     case 'prop':
+    case 'closure':
       return `${HEADERS[node.kind]}: ${title}`;
     case 'declare':
       return `変数宣言${op ? ' ' + op : ''}`;

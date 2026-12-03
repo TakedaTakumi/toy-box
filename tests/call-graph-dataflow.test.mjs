@@ -93,7 +93,7 @@ test('クロージャが読む外側の変数は、そのクロージャを含�
   const flow = flowOf('function f(xs) { const k = 2; xs.forEach((y) => { const z = y; use(k + z); }); }');
   const w = wires(flow);
   assert.equal(w.filter((x) => x.startsWith('k:')).length, 1);
-  assert.ok(w.find((x) => x.startsWith('k: const k = 2;.k -> xs.forEach')));
+  assert.ok(w.find((x) => x.startsWith('k: const k = 2;.k -> (y) =>') && x.endsWith('.捕獲')));
   assert.ok(w.some((x) => x.startsWith('xs: 開始.xs -> xs.forEach') && x.endsWith('.対象:xs')));
   assert.ok(!w.some((x) => x.startsWith('y:') || x.startsWith('z:')));
 });
@@ -397,4 +397,9 @@ test('任意の文字列でも、制御フローと変数の流れの作成で�
     const flow = buildFlow(`function f(a) { ${s} }`, parse, [0, 18 + s.length + 2]);
     assert.ok(Array.isArray(flow.dataWires));
   }), { numRuns: 150 });
+});
+
+test('関数値のノードは、捕獲する変数の定義を受け取る。再代入のあとは、新しい定義が届く', () => {
+  const flow = flowOf('function f(xs) { let k = 1; k = 2; xs.map((x) => x + k); }');
+  assert.deepEqual(wires(flow).filter((x) => x.startsWith('k:')), ['k: k = 2;.k -> (x) => x + k.捕獲']);
 });
