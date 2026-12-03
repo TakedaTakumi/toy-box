@@ -42,6 +42,111 @@
 <li>矢印をクリックすると、ソース欄で<strong>呼び出し行</strong>を選択する。同じ矢印を続けてクリックすると、次の呼び出し行へ進む</li>
 <li>ホイールやピンチで拡大縮小、ドラッグで移動できる</li>
 </ul>
+<h3>関数の中を見る（制御フロー）</h3>
+<ul>
+<li>関数ノードを<strong>ダブルクリック</strong>（または詳細の「中を見る」）で、図が、その関数の制御フローに切り替わる。<code>(top-level)</code> は、ソースのトップレベルの流れを表示する</li>
+<li>上部のパンくず（「全体 › main › Cart.add」）か、Esc で戻る</li>
+<li>ノードエディタ風の図で表示する（Unreal の Blueprint のように、左から右へ流れる）。<strong>1 つの操作が 1 つのノード</strong>で、コードの「文」というノードは作らない</li>
+</ul>
+<h3>ノードの種類</h3>
+<div class="table-wrap"><table><thead><tr>
+<th>ノード（ヘッダの色）</th>
+<th>入力</th>
+<th>出力</th>
+</tr>
+</thead><tbody><tr>
+<td><strong>生成</strong>：<code>new Cart(p)</code>（緑）</td>
+<td>引数</td>
+<td>インスタンス（型 <code>Cart</code>）</td>
+</tr>
+<tr>
+<td><strong>メソッド実行</strong>：<code>c.add(x)</code>（青。ヘッダは、受け手の型が分かれば <code>Cart.add</code>・<code>Array.push</code> のように型つき）</td>
+<td><strong>対象 ▾</strong>、引数</td>
+<td>戻り値</td>
+</tr>
+<tr>
+<td><strong>関数呼び出し</strong>：<code>format(x)</code>（青）</td>
+<td>引数</td>
+<td>戻り値</td>
+</tr>
+<tr>
+<td><strong>演算</strong>：<code>a + b</code>・<code>x &lt; n</code>・<code>!ok</code>・<code>typeof v</code>（紫）</td>
+<td>左辺・右辺（単項は 値）</td>
+<td>結果（比較・<code>!</code> は <code>boolean</code>、<code>typeof</code> は <code>string</code>）</td>
+</tr>
+<tr>
+<td><strong>配列・オブジェクト</strong>：<code>[a, b]</code>・<code>{ k: v, ...o }</code>（紫）</td>
+<td>要素・プロパティ（キー名が入力の名前）</td>
+<td>配列（<code>Array</code>）・オブジェクト（<code>object</code>）</td>
+</tr>
+<tr>
+<td><strong>フィールド</strong>：<code>this.items</code>（紫）</td>
+<td><strong>フィールド ▾</strong>（名前を選ぶ）</td>
+<td>その値</td>
+</tr>
+<tr>
+<td><strong>関数値</strong>：<code>(x) =&gt; x * k</code>・<code>function () {}</code>（灰）</td>
+<td>捕獲する外側の変数（本体が読むもの）</td>
+<td>関数。ダブルクリックで本体の図に入る</td>
+</tr>
+<tr>
+<td><strong>変数宣言</strong>：<code>const c = …</code>（琥珀）</td>
+<td>初期値（生成・呼び出しの出力、変数、式）</td>
+<td>変数 <code>c: Cart</code></td>
+</tr>
+<tr>
+<td><strong>代入・更新</strong>：<code>x = …</code>・<code>x += …</code>・<code>i++</code>（琥珀）</td>
+<td><strong>対象 ▾</strong>、値</td>
+<td>新しい変数</td>
+</tr>
+<tr>
+<td><strong>プロパティ代入</strong>：<code>o.p = …</code>（琥珀）</td>
+<td><strong>対象 ▾</strong>、（キー）、値</td>
+<td>なし</td>
+</tr>
+<tr>
+<td>制御：<code>if</code>・<code>while</code>・<code>for</code>・<code>for-of</code>・<code>switch</code>・<code>case</code>・<code>return</code>・<code>throw</code>・<code>try</code>・<code>catch</code></td>
+<td>条件・反復対象・判定値・値・例外など</td>
+<td>実行の出口（はい／いいえ、くり返す／終わる、例外）。<code>for-of</code> はループ変数、<code>catch</code> は例外</td>
+</tr>
+<tr>
+<td>開始・終了</td>
+<td>なし</td>
+<td>開始：関数の引数（<code>xs: number[]</code>）。終了は、末尾まで到達する経路があるときだけ置く</td>
+</tr>
+<tr>
+<td>式・クラス・import・関数宣言（灰）</td>
+<td>式のテキスト</td>
+<td>関数宣言・クラスは、その名前</td>
+</tr>
+</tbody></table></div><ul>
+<li><strong>実行線（白い線）に載るのは、処理の流れを作るノードだけ</strong>：生成・メソッド実行・関数呼び出し・代入・更新・プロパティ代入・分岐・ループ・<code>return</code>・<code>throw</code>・<code>try</code>。演算・配列・オブジェクト・フィールド・関数値・変数宣言は、処理の「準備」なので、実行ピンを持たず、値の線（青）だけでつながり、使う側の左下に置かれる（実行線は、これらを飛ばしてつながる）。<code>main</code> は「生成 → 追加 → 合計 → 分岐」のように読める。内部では、変数の定義が届く範囲を求めるため、実行の順番を残している</li>
+<li><strong>評価順に取り出す</strong>：式の中の呼び出しと生成は、評価順（内側が先）に、独立したノードになり、結果が次のノードの入力へ<strong>配線</strong>される（<code>console.log(format(String(c.total())))</code> は、<code>c.total</code> → <code>String</code> → <code>format</code> → <code>console.log</code> の 4 ノード）。取り出した跡は、式のテキストの中に目印（<code>‹total› &gt; 0</code>）で残る<ul>
+<li>ループの条件の呼び出しは、毎回実行されるよう、ループの先頭の前に置く（<code>for</code> は、初期化が 1 回、条件が毎回、更新が本体のあと）</li>
+<li>呼び出し・生成のほか、算術・比較・単項演算（<code>+ - * / % **</code>・<code>== != &lt; &lt;= &gt; &gt;=</code>・<code>! - + ~ typeof void</code>）、配列・オブジェクトのリテラル、<code>this.名前</code> の読み出し、関数式・アロー関数も、同じ規則でノードになる（<code>xs.map((x) =&gt; x * k)</code> は、関数値 → メソッド <code>map</code> の 2 ノード。<code>for (const x of [a, b])</code> は、配列 → ループの 2 ノード）</li>
+<li>実行されないことがある式（<code>a &amp;&amp; f()</code> の右・<code>c ? f() : g()</code> の分岐先・<code>obj?.f()</code>）は、取り出さず、式のテキストのまま残す。<code>&amp;&amp;</code>・<code>||</code>・<code>??</code>・三項そのものも、ノードにしない</li>
+<li><code>this.名前</code> への代入・更新（<code>this.n = 1</code>・<code>this.n++</code>）は、読み出しではないので、フィールドのノードにしない。<code>delete</code> も取り出さない</li>
+<li>プロパティ参照（<code>a.b</code>・<code>this</code> 以外）、テンプレート文字列、<code>++</code> の入れ子などは、式のテキスト</li>
+<li><code>await</code> する呼び出しは、ヘッダに <code>await</code> が付く</li>
+</ul>
+</li>
+<li><strong>プルダウン（<code>対象 ▾ c</code>）</strong>：入力が、変数の識別子そのもの（呼び出しの対象・引数、代入先、条件、<code>return</code> の値など）のときは、プルダウンの欄になる。開くと、そのノードの位置でスコープに入っている変数（引数・<code>var</code>・<code>let</code>・<code>const</code>・<code>catch</code>）が、型つきで並ぶ（内側のスコープが先、現在の変数は強調）。<strong>選んでもソースは変わらず</strong>、その変数を定義するノードへ移動する</li>
+<li><strong>フィールドのプルダウン（<code>フィールド ▾ items</code>）</strong>：候補は、そのクラスのフィールド（宣言したものと、<code>this.名前</code> として使われているもの。メソッド名は除く）。表示のみで、選ぶと、同じ関数の中でその名前に代入するノードへ移動する（無ければ選べない）。クラスの外の <code>this.x</code> は、その名前だけが候補</li>
+<li><strong>配線</strong><ul>
+<li>値の受け渡し（青い実線）：取り出した操作（呼び出し・演算・配列など）の結果 → それを受け取る入力。常に表示する</li>
+<li>変数の定義元（薄い青）：プルダウン・式で読む変数に、どの宣言・代入の値が届くか（再代入・<code>if/else</code> の合流・ループでの更新を追う）。<strong>常時は表示せず</strong>、ノードを選んだときに、そのノードの配線を表示する。「変数の定義元の配線を常に表示」のチェックで、常時表示にできる</li>
+<li>後ろ向きの配線（ループの戻りなど）は、ノードの下へ回り込む</li>
+</ul>
+</li>
+<li>背景はグリッド。ドラッグで移動、ホイールかピンチで拡大縮小、「全体表示」で全体が収まる。色は、ページのライト／ダークのテーマに合わせる</li>
+<li>ノードをクリック（タップ）すると、そのノードの位置をソース欄に表示し、詳細に、読む変数・定義する変数と、中に入れる関数のボタンが並ぶ。ダブルクリック（ダブルタップ）では、中に入れる先が 1 つだけのときに入れる。キーボードでは、ノードを Tab で選び、Enter で選択、Shift + Enter で中に入る<ul>
+<li>呼び出し先の関数の中へ、続けて入れる。コールバックなどの関数式・アロー関数は、関数値のノードの行（<code>ƒ (2行目)</code>）から中に入れる</li>
+<li>解決できなかった呼び出し（外部のライブラリなど）と、本体のない呼び出し（暗黙のコンストラクタ）は、中に入れない</li>
+</ul>
+</li>
+<li><code>return</code> や <code>throw</code> の後ろなど、どこからも到達しない操作は、薄く、枠を点線で表示する</li>
+<li>ソースを編集して再解析していない間は、位置がずれるので、中に入れない</li>
+</ul>
 <h2>解析の範囲</h2>
 <ul>
 <li>ノードにするもの：関数宣言、変数に代入したアロー関数・関数式、クラスのメソッドとプロパティの関数<ul>
@@ -52,7 +157,8 @@
 <li>呼び出しの解決：型チェッカーを使わない<strong>名前と簡易な型の追跡</strong><ul>
 <li><code>foo()</code> は関数 <code>foo</code> に、<code>this.bar()</code> は同じクラスの <code>bar</code> に、<code>Cls.baz()</code> は <code>Cls.baz</code> に接続する</li>
 <li><code>this</code> は、クラスのメソッド・クラスプロパティの関数・アロー関数でだけ、同じクラスを指すとみなす。<code>function</code> 式、オブジェクトリテラルのメソッド、入れ子の関数宣言の中の <code>this.m()</code> は接続しない</li>
-<li><code>x.m()</code> は、<code>x</code> の型が分かれば <code>Type.m</code> に接続する。型は <code>const x = new Type()</code>、型注釈（<code>const x: Type</code>、引数 <code>(x: Type)</code>、<code>Type&lt;T&gt;</code> は <code>Type</code> として扱う）から拾う</li>
+<li><code>x.m()</code> は、<code>x</code> の型が分かれば <code>Type.m</code> に接続する。型は、<code>new Type()</code>・リテラル（<code>[]</code>・文字列・数値）・型注釈（<code>const x: Type</code>、引数 <code>(x: Type)</code>、<code>number[]</code> と <code>Array&lt;T&gt;</code> は <code>Array</code>、<code>string</code> は <code>String</code>、<code>Type&lt;T&gt;</code> は <code>Type</code>、<code>Type | null</code> は <code>Type</code>）・クラスのフィールド（宣言の型注釈・初期値・コンストラクタの引数プロパティや <code>this.x = …</code>）・組み込みメソッドの戻り値（<code>xs.map(f)</code> は <code>Array</code>、<code>s.trim()</code> は <code>String</code>）から拾う。<code>this.cart.add()</code> のように、フィールド経由の呼び出しも、型が分かれば接続する</li>
+<li>型を追えない外部の呼び出しも、受け手の型が組み込みの型（Array・String・Map・Set・Promise・Number・RegExp・Date）なら、型つきの名前（<code>Array.push</code>・<code>String.trim</code>）で表示する。<code>this.items.push</code> と <code>xs.push</code> は、<code>Array.push</code> の 1 ノードにまとまる。表にないメソッドや、型が分からない受け手は、式の文面のまま</li>
 <li>トップレベルでの呼び出しは <code>(top-level)</code> ノードから出る</li>
 </ul>
 </li>
@@ -61,10 +167,35 @@
 <li><code>new Foo()</code> は、<code>Foo.constructor</code> がなければ、同名の関数 <code>Foo</code>（ES5 式のコンストラクタ関数）に接続する</li>
 <li>行番号は、画面の行（<code>\n</code> 区切り）に揃える。U+2028 / U+2029 は空白に、単独の <code>\r</code> は改行に置き換えて解析する</li>
 </ul>
+<h2>変数の流れの範囲</h2>
+<ul>
+<li>スコープ：引数・<code>var</code>（関数の先頭に巻き上げ）・<code>let</code>/<code>const</code>/<code>class</code>/関数宣言（ブロックごと）・ループ変数・<code>catch</code> の例外・分割代入・レスト・デフォルト値・シャドーイング・クロージャ（関数値が読む外側の変数は、関数値のノードの入力（捕獲）につながる）に対応する</li>
+<li>変数の定義になるもの：宣言、<code>=</code>・<code>+=</code> などの代入、<code>++</code>・<code>--</code>、ループ変数、<code>catch</code> の例外、入れ子の関数宣言の名前</li>
+<li>到達する定義を、制御フロー上で求める。<code>try</code> の中の代入は、<code>catch</code> と <code>finally</code> に届く（例外は途中のどこからでも起きるため）</li>
+<li>型は、型注釈と、初期値（<code>new X()</code>・数値・文字列・真偽値のリテラル）から分かる範囲だけ付ける</li>
+<li>論理演算（<code>&amp;&amp;</code>・<code>||</code>・<code>??</code>）と三項は、分けない（右辺・分岐先が実行されないことがあるため）。関数値の中の演算や呼び出しは、その本体の図で扱う</li>
+<li>プルダウンの候補は、この関数の中のスコープの変数だけ（外側の関数・モジュールの変数は含めない）。プルダウンは表示のみで、選んでもソースは変わらない</li>
+<li>変数への再代入だけを追う。<code>obj.x = 1</code> や <code>xs.push(2)</code> のような、中身の変更は、変数の定義にしない（読み出しとして <code>obj</code>・<code>xs</code> を集める）</li>
+<li>入れ子の関数の中での、外側の変数への代入は追わない。外側の関数・モジュールの変数（定義が、この図の外にあるもの）や、グローバルは、配線にならない</li>
+<li>1 つの式から取り出す操作（呼び出し・生成・演算・配列・オブジェクト・フィールド・関数値）は、60 件まで。超えた操作は、式のテキストに残る</li>
+<li>配線は 3000 本まで。超えると警告する</li>
+<li><code>eval</code>・<code>with</code>・動的なプロパティ参照は扱わない</li>
+</ul>
+<h2>制御フローの範囲</h2>
+<ul>
+<li>制御の構文：<code>if</code>・<code>switch</code>・<code>case</code>、<code>for</code>・<code>while</code>・<code>do-while</code>・<code>for-in</code>・<code>for-of</code>、<code>try</code>・<code>catch</code>・<code>finally</code>、<code>return</code>・<code>throw</code>・<code>break</code>・<code>continue</code>（ラベル付きを含む）。操作のノードは、上の「ノードの種類」のとおり</li>
+<li>式の中の分岐（<code>?:</code>・<code>&amp;&amp;</code>・<code>||</code>・<code>??</code>）は、分けずに、その文の 1 ノードとして扱う</li>
+<li><code>await</code>・<code>yield</code> は、その文の一部として扱う（非同期の順序は表さない）</li>
+<li><code>return</code> と、<code>try</code> の外の <code>throw</code> は、実行の出口を持たない終端のノードで、終了ノードへはつながない（<code>return</code> の題は、戻り値の型の注釈があれば <code>return: number</code>）。<code>try</code> の中の <code>throw</code> は <code>catch</code> へつなぐ。呼び出しが投げる例外は、<code>try</code> から <code>catch</code> への 1 本の矢印で表す</li>
+<li><code>finally</code> は、正常終了と例外の経路だけにつなぐ（<code>catch</code> がなく、例外だけが入るときは、<code>finally</code> の後ろへ進まず、外側の <code>try</code> へ例外を渡す）。<code>return</code>・<code>break</code> が <code>finally</code> を通る経路は表さない</li>
+<li>コールバックは、何回・どの順で呼ばれるかを表さない</li>
+<li>暗黙のコンストラクタと外部ノードは、本体がないので、中に入れない</li>
+<li>ノードは 500 件まで、構文のネストは深さ 200 まで。超えると警告し、超えた部分は表示しない</li>
+</ul>
 <h2>既知の限界</h2>
 <ul>
-<li>型を追えない呼び出しは接続しない。戻り値の型、配列の要素、<code>this.x</code> のプロパティ、ユニオン型・修飾名の型注釈などが該当する</li>
-<li>接続しなかった呼び出し（<code>this.items.push</code>、<code>console.log</code> など）は、呼び出し式ごとの<strong>外部ノード</strong>（点線）として表示する<ul>
+<li>型を追えない呼び出しは接続しない。ユーザー定義の関数の戻り値の型、配列の要素の型、<code>this</code> 以外のオブジェクトのプロパティ、複数の型のユニオン・修飾名の型注釈などが該当する。型は、型チェッカーではなく軽量な推論（<code>types.js</code>）で求めるので、<code>any</code> や、複雑な型の演算は、分からないものとして扱う</li>
+<li>接続しなかった呼び出し（<code>Array.push</code>、<code>console.log</code> など）は、呼び出し式（組み込みの型は、型つきの名前）ごとの<strong>外部ノード</strong>（点線）として表示する<ul>
 <li>同じ呼び出し式は、呼び出し元が違っても1つのノードにまとめる。矢印のクリックで、呼び出し行へ飛べる</li>
 <li>「外部の呼び出しを表示」のチェックで、表示を切り替えられる</li>
 <li>ノードが増えすぎないよう、呼び出し回数の多い100件までを表示する。全体の件数は警告に出す</li>
@@ -84,6 +215,13 @@
 <h2>構成</h2>
 <ul>
 <li><code>analyze.js</code>：解析ロジック。パーサを外から渡す純粋関数で、DOM に依存しない（<code>tests/call-graph-analyze.test.mjs</code> でテスト）</li>
+<li><code>bindings.js</code>：スコープの解決と、式・文の中の変数の読み書きの抽出、プルダウンの候補（スコープの変数一覧）</li>
+<li><code>dataflow.js</code>：制御フロー上の到達定義と、変数の配線（DOM に依存しない。<code>tests/call-graph-dataflow.test.mjs</code> でテスト。独立実装の全経路探索との照合を含む）</li>
+<li><code>flow.js</code>：関数の制御フローを作る（DOM に依存しない。<code>tests/call-graph-flow.test.mjs</code> でテスト）</li>
+<li><code>node-layout.js</code>：制御フローから、ノードの大きさ・ピン・配線の座標を求める。配置は、外から渡す関数（dagre）に任せ、失敗しても単純な並べ方で続ける（DOM に依存しない。<code>tests/call-graph-node-layout.test.mjs</code> でテスト）</li>
+<li><code>node-view.js</code>：ノードエディタ風の図を SVG で描き、パン・ズーム・選択を扱う</li>
+<li><code>types.js</code>：式・変数・フィールドの型の軽量な推論と、組み込みメソッドの表（DOM に依存しない。<code>tests/call-graph-types.test.mjs</code> でテスト）</li>
+<li><code>ast-util.js</code>・<code>normalize.js</code>：解析と制御フローで共有する、AST の走査・呼び出し式の表示名・改行の正規化</li>
 <li><code>lines.js</code>：行数と各行の位置を求める（画面の行番号とジャンプ用。<code>tests/call-graph-view.test.mjs</code> でテスト）</li>
 <li><code>graph-view.js</code>：外部ノードの表示切替と、矢印の呼び出し行の巡回（DOM に依存しない。同じテストファイルでテスト）</li>
 <li><code>index.html</code>：画面。パーサ（<code>@babel/parser</code>）と描画（Cytoscape.js + dagre）は CDN から読み込むので、ネットワークが必要<ul>
