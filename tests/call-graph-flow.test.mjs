@@ -567,3 +567,61 @@ test('演算ノードも、外部入力として不正なソースや範囲で�
     assert.doesNotThrow(() => buildFlow(bad, parse, [0, bad.length]));
   }
 });
+
+// --- 配列・オブジェクト ---
+test('配列・オブジェクトのリテラルは、要素・プロパティを入力にするノードになり、for-of の反復対象にもつながる', () => {
+  const lit = (src) => flowOf(`function f(a, b, o) { ${src} }`, 'f').flow;
+  const arr = lit('const xs = [a, 1, g()];');
+  assert.deepEqual(kinds(arr), ['start', 'func', 'array', 'declare', 'end']);
+  const arrNode = arr.nodes[2];
+  assert.deepEqual(arrNode.inputs.map((i) => `${i.role}:${i.text}`), ['要素:a', '要素:1', '要素:‹g›']);
+  assert.deepEqual(arrNode.outputs.map((o) => o.type), ['Array']);
+  assert.equal(arr.nodes[3].outputs[0].type, 'Array');
+
+  const forOf = lit('for (const x of [a, b]) { use(x); }');
+  assert.deepEqual(kinds(forOf), ['start', 'array', 'loop', 'func', 'end']);
+  const loop = forOf.nodes.find((n) => n.kind === 'loop');
+  assert.equal(loop.inputs[0].role, '反復対象');
+  assert.equal(loop.inputs[0].text, '‹[…]›');
+  assert.deepEqual(valueWires(forOf), ['[a, b]->for (const x of [a, b])']);
+
+  const obj = lit('const p = { a, k: b + 1, ...o, m() { return 1; }, ["z" + a]: 2 };');
+  const objNode = obj.nodes.find((n) => n.kind === 'object');
+  assert.deepEqual(objNode.inputs.map((i) => `${i.role}:${i.text}`), ['a:a', 'k:‹b + 1›', '…:...o', 'm:ƒ', '["z" + a]:2']);
+  assert.equal(objNode.nested.length, 1);
+  assert.equal(objNode.outputs[0].type, 'object');
+});
+
+test('配列・オブジェクトの要素の数と、実行されないことがある場所での扱い', () => {
+  const many = Array.from({ length: MAX_FLOW_ARGS + 4 }, (_, i) => i).join(', ');
+  const { flow } = flowOf(`function f() { const xs = [${many}]; const o = {${Array.from({ length: MAX_FLOW_ARGS + 2 }, (_, i) => `k${i}: ${i}`).join(', ')}}; }`, 'f');
+  const [a, o] = [flow.nodes.find((n) => n.kind === 'array'), flow.nodes.find((n) => n.kind === 'object')];
+  assert.equal(a.inputs.length, MAX_FLOW_ARGS + 1);
+  assert.equal(a.inputs[MAX_FLOW_ARGS].text, 'ほか 4 件');
+  assert.equal(o.inputs[MAX_FLOW_ARGS].text, 'ほか 2 件');
+  const cond = flowOf('function f(c) { const v = c && [1, 2]; const w = c ? {} : [3]; }', 'f').flow;
+  assert.deepEqual(kinds(cond), ['start', 'declare', 'declare', 'end']);
+  assert.deepEqual(kinds(flowOf('function f() { const e = []; const o = {}; }', 'f').flow), ['start', 'array', 'declare', 'object', 'declare', 'end']);
+  checkInvariants(flow);
+});
+
+// リテラルの入れ子。作ったノードの数を、生成した構造から数えて照合する
+const literalTree = fc.letrec((tie) => ({
+  lit: fc.oneof(
+    { depthSize: 'small', withCrossShrink: true },
+    fc.constantFrom('a', '1', '"s"').map((src) => ({ src, arrays: 0, objects: 0 })),
+    fc.array(tie('lit'), { maxLength: 4 }).map((items) => ({ src: `[${items.map((i) => i.src).join(', ')}]`, arrays: 1 + items.reduce((s, i) => s + i.arrays, 0), objects: items.reduce((s, i) => s + i.objects, 0) })),
+    fc.array(tie('lit'), { maxLength: 4 }).map((items) => ({ src: `{${items.map((i, k) => `k${k}: ${i.src}`).join(', ')}}`, arrays: items.reduce((s, i) => s + i.arrays, 0), objects: 1 + items.reduce((s, i) => s + i.objects, 0) })),
+  ),
+})).lit;
+
+test('入れ子の配列・オブジェクトでも、リテラルの数だけノードができ、内側が先に並ぶ', () => {
+  fc.assert(fc.property(literalTree, ({ src, arrays, objects }) => {
+    const { flow } = flowOf(`function f(a) { const v = ${src}; }`, 'f');
+    checkInvariants(flow);
+    assert.equal(flow.nodes.filter((n) => n.kind === 'array').length, arrays);
+    assert.equal(flow.nodes.filter((n) => n.kind === 'object').length, objects);
+    const index = new Map(flow.nodes.map((n, i) => [n.id, i]));
+    for (const w of flow.dataWires.filter((x) => x.kind === 'value')) assert.ok(index.get(w.from.node) < index.get(w.to.node));
+  }), { numRuns: 150 });
+});

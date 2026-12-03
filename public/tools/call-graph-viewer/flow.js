@@ -93,6 +93,8 @@ export function buildFlow(source, parse, range, options = {}) {
       case 'StringLiteral':
       case 'TemplateLiteral': return 'string';
       case 'BooleanLiteral': return 'boolean';
+      case 'ArrayExpression': return 'Array';
+      case 'ObjectExpression': return 'object';
       default: return null;
     }
   };
@@ -157,6 +159,33 @@ export function buildFlow(source, parse, range, options = {}) {
           if (cond || n.left.type === 'PrivateName') break;
           return extract(n, 'binop', [operand('左辺', n.left), operand('右辺', n.right)], { resultType: COMPARISONS.has(n.operator) ? 'boolean' : null });
         }
+        case 'ArrayExpression': {
+          if (cond) break;
+          const els = n.elements.filter(Boolean);
+          const shown = els.slice(0, MAX_FLOW_ARGS).map((e) => operand('要素', e));
+          const rest = els.slice(MAX_FLOW_ARGS);
+          if (rest.length) shown.push({ role: '要素', text: `ほか ${rest.length} 件`, exprs: rest, ops: rest.flatMap((e) => down(e, false)) });
+          return extract(n, 'array', shown, { resultType: 'Array' });
+        }
+        case 'ObjectExpression': {
+          if (cond) break;
+          const keyName = (p) => {
+            if (p.computed) return `[${clip(slice(p.key), 12)}]`;
+            return p.key.type === 'Identifier' ? p.key.name : p.key.type === 'StringLiteral' || p.key.type === 'NumericLiteral' ? String(p.key.value) : clip(slice(p.key), 12);
+          };
+          const member = (p) => {
+            if (p.type === 'SpreadElement') return { role: '…', expr: p, ops: down(p.argument, false) };
+            if (p.type === 'ObjectProperty') return { role: keyName(p), expr: p.value, ops: [...(p.computed ? down(p.key, false) : []), ...down(p.value, false)] };
+            return { role: keyName(p), text: 'ƒ', expr: p, ops: [] };
+          };
+          const shown = n.properties.slice(0, MAX_FLOW_ARGS).map(member);
+          const rest = n.properties.slice(MAX_FLOW_ARGS);
+          if (rest.length) {
+            const more = rest.map(member);
+            shown.push({ role: '…', text: `ほか ${rest.length} 件`, exprs: more.map((m) => m.expr), ops: more.flatMap((m) => m.ops) });
+          }
+          return extract(n, 'object', shown, { resultType: 'object' });
+        }
         case 'UnaryExpression': {
           if (n.operator === 'delete') return [];
           if (cond) break;
@@ -187,12 +216,18 @@ export function buildFlow(source, parse, range, options = {}) {
 
   const opName = (op) => {
     if (op.kind === 'binop' || op.kind === 'unop') return op.node.operator;
+    if (op.kind === 'array') return '配列';
+    if (op.kind === 'object') return 'オブジェクト';
     const c = op.callee;
     if (op.kind === 'method') return c.property.type === 'PrivateName' ? `#${c.property.id.name}` : c.property.name || '…';
     if (op.kind === 'new') return clip(slice(c), 20);
     return c.type === 'Identifier' ? c.name : c.type === 'Super' ? 'super' : 'import';
   };
-  const opToken = (op) => `‹${op.kind === 'new' ? 'new ' : ''}${op.kind === 'binop' || op.kind === 'unop' ? clip(slice(op.node), 16) : opName(op)}›`;
+  const opToken = (op) => {
+    if (op.kind === 'array') return '‹[…]›';
+    if (op.kind === 'object') return '‹{…}›';
+    return `‹${op.kind === 'new' ? 'new ' : ''}${op.kind === 'binop' || op.kind === 'unop' ? clip(slice(op.node), 16) : opName(op)}›`;
+  };
   const isCall = (op) => CALL_KINDS.has(op.kind);
 
   // 式のソースを、取り出した操作の跡に目印（‹total›）を置いたテキストにする
