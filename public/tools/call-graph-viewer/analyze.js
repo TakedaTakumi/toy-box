@@ -1,5 +1,5 @@
 // ソースから関数呼び出しグラフを作る。パーサは外から渡す（Babel の File ノードを返す関数）ので、DOM にもパーサにも依存しない
-import { childNodes, calleeText } from './ast-util.js';
+import { childNodes, calleeText, callKey } from './ast-util.js';
 import { normalizeLineBreaks } from './normalize.js';
 import { typeFromAnnotation, typeOfExpr, collectFieldTypes, qualifiedBuiltinName } from './types.js';
 
@@ -258,6 +258,7 @@ export function analyze(source, parse, options = {}) {
             textKey: typed || callee.key,
             line: node.loc ? node.loc.start.line : 0,
             offset: node.callee && Number.isInteger(node.callee.start) ? node.callee.start : node.start,
+            callId: callKey(node),
           });
         }
     }
@@ -341,7 +342,7 @@ export function analyze(source, parse, options = {}) {
       unresolved.push({ from, text: call.text, textKey: call.textKey, line: call.line });
       continue;
     }
-    resolvedCalls.push({ from, offset: call.offset, to: [...targets] });
+    resolvedCalls.push({ from, offset: call.offset, callId: call.callId, to: [...targets] });
     for (const to of targets) addEdge(from, to, call.line);
   }
   if (nodes.length > kept.length) {

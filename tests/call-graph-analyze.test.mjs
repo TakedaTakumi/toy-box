@@ -535,7 +535,7 @@ test('任意の呼び出し関係で、calls の接続元・接続先は、必�
     const ids = new Set(r.nodes.map((n) => n.id));
     for (const c of r.calls) assert.ok(ids.has(c.from) && c.to.every((t) => ids.has(t)));
     assert.equal(r.calls.length, g.calls.length);
-    assert.equal(new Set(r.calls.map((c) => c.offset)).size, r.calls.length);
+    assert.equal(new Set(r.calls.map((c) => c.callId)).size, r.calls.length);
   }), { numRuns: 100 });
 });
 

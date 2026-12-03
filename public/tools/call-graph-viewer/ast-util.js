@@ -18,6 +18,13 @@ export function* childNodes(node) {
 }
 
 // key は外部ノードの集約用（表示名と違い、切り詰めを最小限にする）、display は表示用
+// 呼び出しを一意に表す値。callee の開始位置は、チェーン呼び出し x.a().b() で外側と内側が同じになるため、終了位置を使う
+export function callKey(call) {
+  const c = call && call.callee;
+  if (c && Number.isInteger(c.end)) return c.end;
+  return call && Number.isInteger(call.end) ? call.end : -1;
+}
+
 export function calleeText(source, call) {
   const c = call.callee;
   if (!c || typeof c.start !== 'number' || typeof c.end !== 'number') return { key: '(不明)', display: '(不明)' };

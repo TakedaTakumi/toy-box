@@ -39,8 +39,17 @@ function checkInvariants(flow) {
   const outgoing = new Set(flow.edges.map((e) => e.from));
   assert.ok(!incoming.has(flow.nodes[0].id), '開始に入る矢印がある');
   for (const n of ends) assert.ok(!outgoing.has(n.id), '終了から出る矢印がある');
-  // 行き止まりにできるのは、終了と、return・throw・break・continue だけ
-  for (const n of flow.nodes) if (n.kind !== 'end') assert.ok(outgoing.has(n.id) || n.kind === 'jump', `${n.label} から出る矢印が無い`);
+  // 行き止まりにできるのは、終了と、return・throw・break・continue だけ（下の例外を除く）
+  // throw だけが入る finally は、その先も行き止まりにできる
+  const afterFinally = new Set();
+  const queue = flow.nodes.filter((n) => n.kind === 'finally').map((n) => n.id);
+  while (queue.length) {
+    const id = queue.pop();
+    if (afterFinally.has(id)) continue;
+    afterFinally.add(id);
+    for (const e of flow.edges) if (e.from === id) queue.push(e.to);
+  }
+  for (const n of flow.nodes) if (n.kind !== 'end') assert.ok(outgoing.has(n.id) || n.kind === 'jump' || afterFinally.has(n.id), `${n.label} から出る矢印が無い`);
   for (const e of flow.edges) assert.ok(!(flow.nodes.find((n) => n.id === e.from).kind === 'jump' && /^return\b/.test(flow.nodes.find((n) => n.id === e.from).label)), 'return から出る矢印がある');
   // 到達可能性を独立に計算して、unreachable の印と一致するか
   const adj = new Map();
@@ -185,12 +194,12 @@ test('呼び出しは、評価順に独立したノードになり、各ノー�
   const src = 'function f() {\n  console.log(g(1), h(2));\n}\nfunction g() {}\nfunction h() {}';
   const { r, flow } = flowOf(src, 'f');
   assert.deepEqual(flow.nodes.slice(1, 4).map((n) => [n.kind, n.title]), [['func', 'g'], ['func', 'h'], ['method', 'log']]);
-  const byOffset = new Map(r.calls.map((c) => [c.offset, c.to]));
+  const byOffset = new Map(r.calls.map((c) => [c.callId, c.to]));
   const idOf = (name) => r.nodes.find((n) => n.name === name).id;
   const [g, h, log] = flow.nodes.slice(1, 4);
-  assert.equal(byOffset.has(log.calls[0].offset), false);
-  assert.deepEqual(byOffset.get(g.calls[0].offset), [idOf('g')]);
-  assert.deepEqual(byOffset.get(h.calls[0].offset), [idOf('h')]);
+  assert.equal(byOffset.has(log.calls[0].callId), false);
+  assert.deepEqual(byOffset.get(g.calls[0].callId), [idOf('g')]);
+  assert.deepEqual(byOffset.get(h.calls[0].callId), [idOf('h')]);
   assert.equal(log.label, 'console.log(g(1), h(2));');
 });
 
@@ -777,4 +786,49 @@ test('末尾に return を並べたランダムな関数でも、終了ノード
     const hasEnd = flow.nodes.some((n) => n.kind === 'end');
     assert.equal(hasEnd, endEdges.length > 0);
   }), { numRuns: 150 });
+});
+
+// --- レビュー指摘の修正 ---
+test('チェーン呼び出しは、外側と内側で別の callId になり、それぞれの接続先に結べる', () => {
+  const src = 'class B { a() { return this; } b() {} run() { this.a().b(); } }';
+  const { r, flow } = flowOf(src, 'B.run');
+  const targets = new Map(r.calls.map((c) => [c.callId, c.to]));
+  const [a, b] = flow.nodes.filter((n) => n.kind === 'method');
+  assert.notEqual(a.calls[0].callId, b.calls[0].callId);
+  assert.deepEqual(targets.get(a.calls[0].callId), [r.nodes.find((n) => n.name === 'B.a').id]);
+  // .b() は、受け手の型が分からないので、接続先を持たない（B.a の接続先を引き継がない）
+  assert.equal(targets.has(b.calls[0].callId), false);
+  assert.equal(new Set(r.calls.map((c) => c.callId)).size, r.calls.length);
+});
+
+test('任意の長さのチェーン呼び出しでも、呼び出しの callId は重ならない', () => {
+  fc.assert(fc.property(fc.integer({ min: 1, max: 12 }), fc.boolean(), (n, nested) => {
+    const chain = 'x' + '.m()'.repeat(n);
+    const src = `function f(x) { ${nested ? `g(${chain}, ${chain})` : chain}; }\nfunction g() {}`;
+    const { flow } = flowOf(src, 'f');
+    const keys = flow.nodes.flatMap((nd) => (nd.calls || []).map((c) => c.callId));
+    assert.ok(keys.every((k) => Number.isInteger(k) && k >= 0));
+    assert.equal(new Set(keys).size, keys.length);
+  }), { numRuns: 60 });
+});
+
+test('catch のない try-finally は、throw だけが入るとき、finally の後ろへ進まず、外側の try に例外を渡す', () => {
+  const only = flowOf('function f() { try { throw e; } finally { a(); } b(); }', 'f').flow;
+  has(only, 'throw e;->finally[exception:例外]');
+  assert.equal(only.nodes.find((n) => n.label === 'b();').unreachable, true);
+  checkInvariants(only);
+  const nested = flowOf('function f() { try { try { throw e; } finally { a(); } } catch (x) { c(); } }', 'f').flow;
+  has(nested, 'a();->catch (x)[exception:例外]');
+  checkInvariants(nested);
+  // 正常に終わる経路があるなら、後ろへ進む
+  const both = flowOf('function f(x) { try { if (x) { throw e; } } finally { a(); } b(); }', 'f').flow;
+  assert.equal(both.nodes.find((n) => n.label === 'b();').unreachable, false);
+});
+
+test('ラベルを重ねても、どのラベルでも continue・break できる', () => {
+  const loop = flowOf('function f() { a: b: while (x) { continue a; } }', 'f').flow;
+  has(loop, 'continue a;->while (x)[loop]');
+  const block = flowOf('function f() { a: b: { break a; } z(); }', 'f').flow;
+  has(block, 'break a;->z();[next]');
+  for (const l of ['a', 'b', 'c']) checkInvariants(flowOf(`function f() { a: b: c: while (x) { continue ${l}; } }`, 'f').flow);
 });
