@@ -146,10 +146,13 @@ body[data-view="flow"] .crumbs { display: flex; }
 .nv-editing .nv-lit:hover .nv-field { stroke: var(--sel); }
 .nv-editing .nv-del { display: inline; }
 .nv-kind { display: none; }
-.nv-editing .nv-kind { display: inline; cursor: pointer; }
-.nv-kind rect { fill: rgba(255, 255, 255, 0.9); stroke: rgba(0, 0, 0, 0.35); }
-.nv-kind path { stroke: #222; stroke-width: 2; }
-.nv-kind.blocked { cursor: not-allowed; opacity: 0.55; }
+.nv-editing .nv-kind { display: inline; }
+.nv-kind-seg { cursor: pointer; }
+.nv-kind-seg rect { fill: var(--bg); stroke: var(--line); }
+.nv-kind-seg text { fill: var(--muted); font-size: 11px; pointer-events: none; }
+.nv-kind-seg.on rect { fill: var(--sel); stroke: var(--sel); }
+.nv-kind-seg.on text { fill: #fff; font-weight: 600; }
+.nv-kind-seg.blocked { cursor: not-allowed; opacity: 0.5; }
 .nv-del circle { fill: var(--warn); }
 .nv-del text { fill: #fff; font-size: 12px; pointer-events: none; }
 .nv-op-hit { fill: transparent; pointer-events: none; }

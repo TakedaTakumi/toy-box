@@ -290,6 +290,29 @@ export function createNodeView(container, handlers = {}) {
   const arrow = (p, cls) => el('polygon', { class: `nv-pin exec ${cls || ''}`, points: `${p.x - 6},${p.y - 6} ${p.x + 5},${p.y} ${p.x - 6},${p.y + 6}` });
   const dot = (p, side) => el('circle', { class: `nv-pin data ${side || ''}`, cx: p.x, cy: p.y, r: 4 });
 
+  // const / let のトグル（編集モードのときだけ見える）。選んでいる側を強調する
+  function drawKindToggle(g, n, r) {
+    const dk = n.edit && n.edit.declKind;
+    if (!dk) return;
+    const toggle = el('g', { class: 'nv-kind', role: 'radiogroup', 'aria-label': `宣言の種類${dk.shared ? '（同じ宣言の変数すべて）' : ''}` });
+    const W = 56;
+    ['const', 'let'].forEach((kind, i) => {
+      const on = dk.kind === kind;
+      const blocked = kind === 'const' && !on && !dk.canConst;
+      const seg = el('g', { class: `nv-kind-seg${on ? ' on' : ''}${blocked ? ' blocked' : ''}`, role: 'radio', 'aria-checked': String(on), 'aria-disabled': String(blocked), 'aria-label': kind });
+      seg.append(el('title', {}, blocked ? dk.reason : on ? `今は ${kind}` : `${kind} に書き換えます${dk.shared ? '（同じ宣言の変数すべて）' : ''}`));
+      seg.append(el('rect', { x: r.x + i * W, y: r.y - 9, width: W, height: 18, rx: 4 }));
+      seg.append(el('text', { x: r.x + i * W + W / 2, y: r.y, 'text-anchor': 'middle', 'dominant-baseline': 'central' }, kind));
+      seg.addEventListener('click', (ev) => {
+        if (!editing) return;
+        ev.stopPropagation();
+        if (!on) onEdit({ nodeId: n.id, type: 'declKind', value: kind });
+      });
+      toggle.append(seg);
+    });
+    g.append(toggle);
+  }
+
   function drawNode(n) {
     const g = el('g', {
       class: `nv-node kind-${n.kind}${n.unreachable ? ' unreach' : ''}`,
@@ -313,23 +336,6 @@ export function createNodeView(container, handlers = {}) {
         openChoices('演算子（選ぶと、ソースを書き換えます）', n.edit.operator.options.map((v) => ({ label: v, current: v === n.edit.operator.text, onPick: () => { if (v !== n.edit.operator.text) onEdit({ nodeId: n.id, type: 'operator', value: v }); } })), ev);
       });
       g.append(hit);
-    }
-    // const のチェックボックス（オン＝const、オフ＝let）。ヘッダの文字の右に置く。置けない幅のときは、詳細パネルの欄を使う
-    const dk = n.edit && n.edit.declKind;
-    const bx = n.x + 10 + textWidth(n.header) + 14;
-    if (dk && bx + 18 < n.x + n.width - 40) {
-      const isConst = dk.kind === 'const';
-      const blocked = !isConst && !dk.canConst;
-      const box = el('g', { class: `nv-kind${blocked ? ' blocked' : ''}`, role: 'checkbox', 'aria-checked': String(isConst), 'aria-disabled': String(blocked), 'aria-label': `const${dk.shared ? '（同じ宣言の変数すべて）' : ''}` });
-      box.append(el('title', {}, blocked ? dk.reason : `チェックを${isConst ? '外す' : '入れる'}と ${isConst ? 'let' : 'const'} に書き換えます${dk.shared ? '（同じ宣言の変数すべて）' : ''}`));
-      box.append(el('rect', { x: bx, y: n.y + HEADER_H / 2 - 7, width: 14, height: 14, rx: 3 }));
-      if (isConst) box.append(el('path', { d: `M ${bx + 3} ${n.y + HEADER_H / 2} l 3 3 l 5 -6`, fill: 'none' }));
-      box.addEventListener('click', (ev) => {
-        if (!editing) return;
-        ev.stopPropagation();
-        onEdit({ nodeId: n.id, type: 'declKind', value: isConst ? 'let' : 'const' });
-      });
-      g.append(box);
     }
     if (n.edit && n.edit.remove) {
       const del = el('g', { class: 'nv-del', role: 'button', 'aria-label': 'この文を削除' });
@@ -383,6 +389,10 @@ export function createNodeView(container, handlers = {}) {
     }
     for (const l of n.bodyLines) g.append(el('text', { class: 'nv-code', x: l.x, y: l.y }, l.text));
     for (const r of n.rows) {
+      if (r.type === 'kind') {
+        drawKindToggle(g, n, r);
+        continue;
+      }
       g.append(el('text', { class: `nv-row nv-${r.type}`, x: r.x, y: r.y, 'dominant-baseline': 'central' }, r.text));
       if (r.pin) g.append(dot(r.pin, r.pin.side));
     }

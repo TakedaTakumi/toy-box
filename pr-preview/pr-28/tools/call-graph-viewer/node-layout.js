@@ -149,6 +149,9 @@ function draft(node, groups) {
   for (const n of nested.slice(0, MAX_CALL_ROWS)) rows.push({ type: 'nested', text: str(n.label) });
   const nestedMore = Math.max(0, (Number.isInteger(node.nestedMore) ? node.nestedMore : 0) + Math.max(0, nested.length - MAX_CALL_ROWS));
   if (nestedMore > 0) rows.push({ type: 'more', text: `ほか ${nestedMore} 件の関数` });
+  // const / let の切替の行。編集モードのときだけ描くが、高さは、常に確保する
+  const dk = isObj(node.edit) && isObj(node.edit.declKind) && (node.edit.declKind.kind === 'const' || node.edit.declKind.kind === 'let');
+  if (dk) rows.push({ type: 'kind', text: '' });
 
   // ピンの行。左：実行の入口と、データの入力（プルダウンは、識別子そのものの入力）。右：実行の出口と、データの出力（呼び出しの戻り値・定義する変数）
   const left = [];
@@ -168,7 +171,7 @@ function draft(node, groups) {
   const pinRows = Math.max(1, left.length, right.length);
 
   let w = header.length * CHAR_W * 1.1 + 2 * PAD + 24;
-  for (const r of rows) w = Math.max(w, r.text.length * CHAR_W + 2 * PAD + 24);
+  for (const r of rows) w = Math.max(w, r.type === 'kind' ? 2 * PAD + 130 : r.text.length * CHAR_W + 2 * PAD + 24);
   for (let i = 0; i < pinRows; i++) {
     const ll = left[i] && left[i].label ? left[i].label.length : 0;
     const rl = right[i] && right[i].label ? right[i].label.length : 0;
