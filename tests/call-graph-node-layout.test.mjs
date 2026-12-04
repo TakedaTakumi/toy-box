@@ -431,3 +431,37 @@ test('準備のノードの配置・入力が不正でも、例外を投げず�
   assert.ok(m.warnings.some((w) => w.type === 'layout-error'));
   checkNoOverlap(m);
 });
+
+// --- ノード上の編集 ---
+test('リテラルの入力は、種類と値を持つピンになり、演算子と削除は、ノードの編集情報になる', () => {
+  const m = modelOf('function f(a) {\n  const n = 10;\n  g(a, "s", true);\n  return a + n;\n}\nfunction g() {}');
+  const lits = m.nodes.flatMap((n) => n.dataIn.filter((p) => p.literal).map((p) => `${p.literal.kind}:${p.literal.text}`));
+  assert.deepEqual(lits, ['number:10', 'string:s', 'boolean:true']);
+  assert.ok(m.nodes.flatMap((n) => n.dataIn).filter((p) => p.literal).every((p) => !p.dropdown));
+  const op = m.nodes.find((n) => n.kind === 'binop');
+  assert.deepEqual(op.edit.operator.options.includes('-'), true);
+  assert.equal(op.edit.operator.text, '+');
+  assert.equal(m.nodes.find((n) => n.header.startsWith('関数: g')).edit.remove, true);
+  assert.equal(m.nodes.find((n) => n.kind === 'start').edit.remove, false);
+  checkModel(m);
+  checkNoOverlap(m);
+});
+
+test('壊れた編集情報は、無視される（例外を投げず、編集できない）', () => {
+  const flow = flowOf('function f(a) { g(a, 1); }\nfunction g() {}');
+  const bad = {
+    ...flow,
+    nodes: flow.nodes.map((n, i) => ({
+      ...n,
+      edit: [null, 5, { operator: { options: 'x' }, remove: 3 }, { operator: null }][i % 4],
+      inputs: n.inputs.map((s) => ({ ...s, literal: [null, 7, { kind: 'object', text: 1 }, { kind: 'number' }][i % 4] })),
+    })),
+  };
+  const m = layoutNodes(bad, dagreLayout);
+  for (const n of m.nodes) {
+    assert.ok(n.edit.operator === null || Array.isArray(n.edit.operator.options));
+    assert.equal(typeof n.edit.remove, 'boolean');
+    for (const p of n.dataIn) if (p.literal) assert.ok(['number', 'string', 'boolean'].includes(p.literal.kind) && typeof p.literal.text === 'string');
+  }
+  checkModel(m);
+});

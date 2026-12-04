@@ -156,11 +156,12 @@ function draft(node, groups) {
   for (const i of inputs) {
     const variable = isObj(i.variable) && typeof i.variable.binding === 'string' ? { name: str(i.variable.name), binding: i.variable.binding } : null;
     const editable = !!variable && isObj(i.variable) && Array.isArray(i.variable.range);
+    const literal = !variable && isObj(i.literal) && ['number', 'string', 'boolean'].includes(i.literal.kind) ? { kind: i.literal.kind, text: str(i.literal.text) } : null;
     // フィールドのプルダウンは、候補をスロットが持つ（変数のように、スコープから求めない）
     const fieldOptions = variable && Array.isArray(i.options)
       ? i.options.filter(isObj).map((o) => ({ binding: `field:${str(o.name)}`, name: str(o.name), type: '', kind: 'field', node: typeof o.node === 'string' ? o.node : null }))
       : null;
-    left.push({ type: 'data', slotId: i.id, label: variable ? clipLabel(`${str(i.role)} ▾ ${variable.name}`, 28) : slotLabel(i), variable, fieldOptions, editable });
+    left.push({ type: 'data', slotId: i.id, label: variable ? clipLabel(`${str(i.role)} ▾ ${variable.name}`, 28) : slotLabel(i), variable, fieldOptions, editable, literal });
   }
   const right = groups.map((g) => ({ type: 'exec', key: g.key, kind: g.kind, label: g.label }));
   for (const o of outputs) right.push({ type: 'data', outId: o.id, label: outLabel(o), binding: typeof o.binding === 'string' ? o.binding : null, special: str(o.special) });
@@ -345,6 +346,11 @@ export function layoutNodes(flow, layoutFn) {
       line: Number.isInteger(n.line) ? n.line : 1,
       endLine: Number.isInteger(n.endLine) ? n.endLine : (Number.isInteger(n.line) ? n.line : 1),
       unreachable: n.unreachable === true,
+      // 編集できる演算子と、文の削除（範囲は、図の外で、制御フローのノードから引く）
+      edit: {
+        operator: isObj(n.edit) && isObj(n.edit.operator) && Array.isArray(n.edit.operator.options) ? { text: str(n.edit.operator.text), options: n.edit.operator.options.map(str) } : null,
+        remove: isObj(n.edit) && isObj(n.edit.remove),
+      },
       x,
       y,
       width: d.width,
@@ -353,7 +359,7 @@ export function layoutNodes(flow, layoutFn) {
       outPins: d.right.filter((p) => p.type === 'exec').map((p) => ({ id: `${n.id}:out:${p.key}`, ...at(p) })),
       dataIn: (() => {
         const options = d.left.some((p) => p.type === 'data' && p.variable && !p.fieldOptions) ? optionsOf(n) : [];
-        return d.left.filter((p) => p.type === 'data').map((p) => ({ id: `${n.id}:d:in:${p.slotId}`, ...at(p), dropdown: !!p.variable, editable: p.editable === true, ...(p.variable ? { variable: p.variable, options: p.fieldOptions || options } : {}) }));
+        return d.left.filter((p) => p.type === 'data').map((p) => ({ id: `${n.id}:d:in:${p.slotId}`, ...at(p), dropdown: !!p.variable, editable: p.editable === true, ...(p.literal ? { literal: p.literal } : {}), ...(p.variable ? { variable: p.variable, options: p.fieldOptions || options } : {}) }));
       })(),
       dataOut: d.right.filter((p) => p.type === 'data').map((p) => ({ id: `${n.id}:d:out:${p.outId}`, ...at(p) })),
       bodyLines: d.bodyLines.map(at),
