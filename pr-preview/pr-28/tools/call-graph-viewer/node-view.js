@@ -22,8 +22,9 @@ function el(name, attrs = {}, text) {
 // handlers: { onSelect(id), onEnter(id), onBackground(), onPickVariable(nodeId), onPickOption({ nodeId, slotId, option }) }
 //   onPickVariable: 閲覧のとき、プルダウンの候補を選んだ（定義するノードへ移動する。ソースは書き換えない）
 //   onPickOption: 編集のとき、プルダウンの候補を選んだ（その変数への差し替えを、呼び出し側が行う）
+//   onEdit: 編集のとき、ノード上で値・演算子・削除を操作した（{ nodeId, type: 'literal' | 'operator' | 'remove', slotId?, kind?, value? }。書き換えは、呼び出し側が行う）
 export function createNodeView(container, handlers = {}) {
-  const { onSelect = () => {}, onEnter = () => {}, onBackground = () => {}, onPickVariable = () => {}, onPickOption = () => {} } = handlers;
+  const { onSelect = () => {}, onEnter = () => {}, onBackground = () => {}, onPickVariable = () => {}, onPickOption = () => {}, onEdit = () => {} } = handlers;
   let editing = false;
 
   const svg = el('svg', { class: 'nv', role: 'group' });
@@ -48,27 +49,24 @@ export function createNodeView(container, handlers = {}) {
     menu.hidden = true;
     menu.replaceChildren();
   };
-  const openMenu = (pin, ev) => {
+  // 候補のメニュー（HTML）。items: [{ label, title?, current?, disabled?, onPick }]
+  const openChoices = (headText, items, ev) => {
     menu.replaceChildren();
     const head = document.createElement('div');
     head.className = 'nv-menu-head';
-    head.textContent = editing ? '候補（選ぶと、ソースを書き換えます）' : '候補（選んでもソースは変わりません）';
+    head.textContent = headText;
     menu.append(head);
-    for (const o of pin.options || []) {
+    for (const it of items) {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'nv-menu-item';
-      if (pin.variable && o.binding === pin.variable.binding) b.classList.add('current');
-      b.textContent = `${o.name}${o.type ? `: ${o.type}` : ''}`;
-      const swappable = editing && o.kind !== 'field' && pin.editable === true;
-      b.title = editing
-        ? (swappable ? 'この変数に差し替える' : 'この入力は、差し替えられません')
-        : o.node ? (o.kind === 'field' ? 'この名前に代入するノードへ移動' : 'この変数を定義するノードへ移動') : (o.kind === 'field' ? 'この関数の中に、代入するノードがありません' : '定義するノードがありません');
-      b.disabled = editing ? !swappable : !o.node;
+      if (it.current) b.classList.add('current');
+      b.textContent = it.label;
+      if (it.title) b.title = it.title;
+      b.disabled = !!it.disabled;
       b.addEventListener('click', () => {
         closeMenu();
-        if (editing) onPickOption({ nodeId: String(pin.id).split(':d:in:')[0], slotId: String(pin.id).split(':d:in:')[1], option: o });
-        else if (o.node) onPickVariable(o.node);
+        it.onPick();
       });
       menu.append(b);
     }
@@ -76,6 +74,81 @@ export function createNodeView(container, handlers = {}) {
     const box = container.getBoundingClientRect();
     menu.style.left = `${Math.max(4, Math.min(ev.clientX - box.left, box.width - 190))}px`;
     menu.style.top = `${Math.max(4, Math.min(ev.clientY - box.top + 8, box.height - 120))}px`;
+  };
+  const openMenu = (pin, ev) => {
+    const nodeId = String(pin.id).split(':d:in:')[0];
+    const slotId = String(pin.id).split(':d:in:')[1];
+    const items = (pin.options || []).map((o) => {
+      const swappable = editing && o.kind !== 'field' && pin.editable === true;
+      return {
+        label: `${o.name}${o.type ? `: ${o.type}` : ''}`,
+        current: !!(pin.variable && o.binding === pin.variable.binding),
+        title: editing
+          ? (swappable ? 'この変数に差し替える' : 'この入力は、差し替えられません')
+          : o.node ? (o.kind === 'field' ? 'この名前に代入するノードへ移動' : 'この変数を定義するノードへ移動') : (o.kind === 'field' ? 'この関数の中に、代入するノードがありません' : '定義するノードがありません'),
+        disabled: editing ? !swappable : !o.node,
+        onPick: () => {
+          if (editing) onPickOption({ nodeId, slotId, option: o });
+          else if (o.node) onPickVariable(o.node);
+        },
+      };
+    });
+    openChoices(editing ? '候補（選ぶと、ソースを書き換えます）' : '候補（選んでもソースは変わりません）', items, ev);
+  };
+
+  // ノード上のリテラルの編集。数値・文字列は、その場に入力欄を重ね、真偽値は、候補から選ぶ
+  let editor = null;
+  const closeEditor = () => {
+    if (editor) editor.remove();
+    editor = null;
+  };
+  const editLiteral = (nodeId, pin, anchor, ev) => {
+    closeEditor();
+    closeMenu();
+    const lit = pin.literal;
+    const slotId = String(pin.id).split(':d:in:')[1];
+    const commit = (value) => onEdit({ nodeId, slotId, type: 'literal', kind: lit.kind, value });
+    if (lit.kind === 'boolean') {
+      openChoices('値', ['true', 'false'].map((v) => ({ label: v, current: v === lit.text, onPick: () => { if (v !== lit.text) commit(v); } })), ev);
+      return;
+    }
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'nv-edit-input';
+    input.value = lit.text;
+    input.setAttribute('aria-label', lit.kind === 'string' ? '文字列の値' : '数値');
+    const r = anchor.getBoundingClientRect();
+    const box = container.getBoundingClientRect();
+    input.style.left = `${r.left - box.left}px`;
+    input.style.top = `${r.top - box.top}px`;
+    input.style.width = `${Math.max(r.width, 90)}px`;
+    input.style.height = `${Math.max(r.height, 22)}px`;
+    let done = false;
+    const finish = (apply) => {
+      if (done) return;
+      done = true;
+      const v = input.value;
+      if (editor === input) editor = null;
+      input.remove();
+      if (apply && v !== lit.text) commit(v);
+    };
+    input.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      // 確定でフォーカスが移るので、キーの既定の動作（改行など）が、移った先に届かないようにする
+      if (e.key === 'Enter' && !e.isComposing) {
+        e.preventDefault();
+        finish(true);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        finish(false);
+      }
+    });
+    input.addEventListener('blur', () => finish(true));
+    input.addEventListener('pointerdown', (e) => e.stopPropagation());
+    container.append(input);
+    editor = input;
+    input.focus();
+    input.select();
   };
   const onDocPointerDown = (ev) => {
     if (!menu.hidden && !menu.contains(ev.target)) closeMenu();
@@ -229,6 +302,28 @@ export function createNodeView(container, handlers = {}) {
     g.append(el('rect', { class: 'nv-head', x: n.x, y: n.y + HEADER_H - 7, width: n.width, height: 7 }));
     g.append(el('text', { class: 'nv-head-text', x: n.x + 10, y: n.y + HEADER_H / 2, 'dominant-baseline': 'central' }, n.header));
     g.append(el('text', { class: 'nv-line', x: n.x + n.width - 10, y: n.y + HEADER_H / 2, 'text-anchor': 'end', 'dominant-baseline': 'central' }, `L${n.line}`));
+    // 編集モードのとき、演算子をクリックして差し替え、×で文を削除する
+    if (n.edit && n.edit.operator) {
+      const hit = el('rect', { class: 'nv-op-hit', x: n.x + 6, y: n.y + 4, width: Math.min(n.width - 50, textWidth(n.header) + 10), height: HEADER_H - 8, rx: 4, role: 'button', 'aria-label': `演算子 ${n.edit.operator.text}（候補を開く）` });
+      hit.addEventListener('click', (ev) => {
+        if (!editing) return;
+        ev.stopPropagation();
+        select(n.id);
+        onSelect(n.id);
+        openChoices('演算子（選ぶと、ソースを書き換えます）', n.edit.operator.options.map((v) => ({ label: v, current: v === n.edit.operator.text, onPick: () => { if (v !== n.edit.operator.text) onEdit({ nodeId: n.id, type: 'operator', value: v }); } })), ev);
+      });
+      g.append(hit);
+    }
+    if (n.edit && n.edit.remove) {
+      const del = el('g', { class: 'nv-del', role: 'button', 'aria-label': 'この文を削除' });
+      del.append(el('circle', { cx: n.x + n.width - 40, cy: n.y + HEADER_H / 2, r: 8 }), el('text', { x: n.x + n.width - 40, y: n.y + HEADER_H / 2, 'text-anchor': 'middle', 'dominant-baseline': 'central' }, '×'));
+      del.addEventListener('click', (ev) => {
+        if (!editing) return;
+        ev.stopPropagation();
+        onEdit({ nodeId: n.id, type: 'remove' });
+      });
+      g.append(del);
+    }
     if (n.inPin) g.append(arrow(n.inPin));
     for (const p of n.outPins) {
       g.append(arrow(p));
@@ -246,6 +341,19 @@ export function createNodeView(container, handlers = {}) {
           select(n.id);
           onSelect(n.id);
           openMenu(p, ev);
+        });
+        g.append(field);
+      } else if (p.literal) {
+        // 編集モードのとき、クリックで値を編集できる欄になる
+        const field = el('g', { class: 'nv-lit', role: 'button', 'aria-label': `${p.label}（値を編集）` });
+        const rect = el('rect', { class: 'nv-field nv-lit-field', x: p.x + 9, y: p.y - 9, width: Math.min(n.width - 18, textWidth(p.label) + 16), height: 18, rx: 4 });
+        field.append(rect, el('text', { class: 'nv-pin-label in nv-lit-text', x: p.x + 14, y: p.y, 'dominant-baseline': 'central' }, p.label));
+        field.addEventListener('click', (ev) => {
+          if (!editing) return;
+          ev.stopPropagation();
+          select(n.id);
+          onSelect(n.id);
+          editLiteral(n.id, p, rect, ev);
         });
         g.append(field);
       } else {
@@ -306,6 +414,7 @@ export function createNodeView(container, handlers = {}) {
     editing = !!on;
     svg.classList.toggle('nv-editing', editing);
     closeMenu();
+    closeEditor();
   }
 
   function setReadsVisible(visible) {
@@ -318,6 +427,7 @@ export function createNodeView(container, handlers = {}) {
     window.removeEventListener('pointercancel', onUp);
     document.removeEventListener('pointerdown', onDocPointerDown, true);
     document.removeEventListener('keydown', onDocKey, true);
+    closeEditor();
     menu.remove();
     svg.remove();
   }

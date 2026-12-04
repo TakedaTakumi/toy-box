@@ -139,6 +139,17 @@ body[data-view="flow"] .crumbs { display: flex; }
 .nv-dropdown { cursor: pointer; }
 .nv-dropdown:hover .nv-field { stroke: var(--sel); }
 .nv-field-text { fill: var(--ink); }
+/* 編集モードのとき、値・演算子・削除が、ノード上で編集できる */
+.nv-lit-field, .nv-del { display: none; }
+.nv-editing .nv-lit-field { display: inline; }
+.nv-editing .nv-lit, .nv-editing .nv-del, .nv-editing .nv-op-hit { cursor: pointer; }
+.nv-editing .nv-lit:hover .nv-field { stroke: var(--sel); }
+.nv-editing .nv-del { display: inline; }
+.nv-del circle { fill: var(--warn); }
+.nv-del text { fill: #fff; font-size: 12px; pointer-events: none; }
+.nv-op-hit { fill: transparent; pointer-events: none; }
+.nv-editing .nv-op-hit { pointer-events: all; fill: rgba(255, 255, 255, 0.14); stroke: rgba(255, 255, 255, 0.7); stroke-dasharray: 3 2; }
+.nv-edit-input { position: absolute; z-index: 6; box-sizing: border-box; padding: 0 6px; font: inherit; font-size: 0.8125rem; color: var(--ink); background: var(--surface); border: 2px solid var(--sel); border-radius: 4px; }
 #graph { position: relative; }
 .nv-menu { position: absolute; z-index: 5; min-width: 170px; max-height: 260px; overflow: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18); font-size: 0.8125rem; }
 .nv-menu[hidden] { display: none; }
@@ -538,6 +549,18 @@ function renderFlow(entry, flow) {
     onEnter: (id) => enterFromFlowNode(flowById.get(id)),
     onBackground: clearSelection,
     // プルダウンの候補を選ぶと、その変数を定義するノードへ移動する（ソースは書き換えない）
+    onEdit: ({ nodeId, slotId, type, value }) => {
+      const d = flowById.get(nodeId);
+      if (!d) return;
+      if (type === 'literal') {
+        const lit = ((d.inputs || []).find((i) => i.id === slotId) || {}).literal;
+        if (lit) applyNodeEdit({ type: 'literal', kind: lit.kind, range: lit.range, quote: lit.quote, value }, nodeId);
+      } else if (type === 'operator' && d.edit && d.edit.operator) {
+        applyNodeEdit({ type: 'operator', range: d.edit.operator.range, options: d.edit.operator.options, value }, nodeId);
+      } else if (type === 'remove' && d.edit && d.edit.remove) {
+        applyNodeEdit({ type: 'remove', range: d.edit.remove.range }, null);
+      }
+    },
     onPickOption: ({ nodeId, slotId, option }) => {
       const slot = ((flowById.get(nodeId) || {}).inputs || []).find((i) => i.id === slotId);
       if (!slot || !slot.variable || !Array.isArray(slot.variable.range) || !option) return;
