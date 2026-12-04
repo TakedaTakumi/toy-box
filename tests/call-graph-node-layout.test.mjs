@@ -477,3 +477,17 @@ test('const のチェックボックスの情報は、ノードの編集情報�
     for (const n of bad.nodes) assert.ok(n.edit.declKind === null || (['const', 'let'].includes(n.edit.declKind.kind) && typeof n.edit.declKind.canConst === 'boolean' && typeof n.edit.declKind.reason === 'string'));
   }
 });
+
+test('const / let のトグルの行は、const・let の宣言ノードにだけあり、ノードの内側に収まる', () => {
+  const m = modelOf('function f(xs) { const a = 1; let b = 2; var c = 3; for (const x of xs) {} use(a, b, c); }\nfunction use() {}');
+  const withKind = m.nodes.filter((n) => n.rows.some((r) => r.type === 'kind'));
+  assert.deepEqual(withKind.map((n) => n.edit.declKind.kind), ['const', 'let']);
+  assert.ok(m.nodes.filter((n) => n.kind === 'declare').length > withKind.length);
+  for (const n of withKind) {
+    const r = n.rows.find((x) => x.type === 'kind');
+    assert.ok(r.x >= n.x && r.x + 112 <= n.x + n.width && r.y > n.y && r.y < n.y + n.height, n.header);
+    assert.equal(n.rows.filter((x) => x.type === 'kind').length, 1);
+  }
+  checkModel(m);
+  checkNoOverlap(m);
+});
