@@ -872,3 +872,50 @@ test('任意のプログラムで、編集の範囲は、ソースの中にあ�
     }
   }), { numRuns: 150 });
 });
+
+// --- const / let の切替 ---
+const declKinds = (src, name = 'f') => flowOf(src, name).flow.nodes.filter((n) => n.kind === 'declare').map((n) => n.edit && n.edit.declKind);
+
+test('const / let の宣言は、キーワードの範囲と、const にできるかを持つ', () => {
+  const src = 'function f(a) {\n  const x = 1;\n  let y = 2;\n  let z = 3;\n  z = 4;\n  let w;\n  var v = 5;\n  use(x, y, z, w, v);\n}\nfunction use() {}';
+  const [x, y, z, w, v] = declKinds(src);
+  assert.equal(src.slice(...x.range), 'const');
+  assert.equal(src.slice(...y.range), 'let');
+  assert.deepEqual([x.kind, x.canConst, y.kind, y.canConst], ['const', true, 'let', true]);
+  assert.equal(z.canConst, false);
+  assert.match(z.reason, /再代入/);
+  assert.equal(w.canConst, false);
+  assert.match(w.reason, /初期値/);
+  assert.equal(v, undefined);
+});
+
+test('再代入は、代入・更新・分割代入・入れ子の関数の中・for-of の左辺でも検出する', () => {
+  for (const use of ['x = 2;', 'x += 2;', 'x++;', '[x] = [1];', '({ x } = o);', '(() => { x = 2; })();', 'for (x of xs) {}', 'for (x in o) {}']) {
+    const [k] = declKinds(`function f(o, xs) { let x = 1; ${use} }`);
+    assert.equal(k.canConst, false, use);
+  }
+  const [free] = declKinds('function f(o) { let x = 1; o.x = 2; use(x); }\nfunction use() {}');
+  assert.equal(free.canConst, true);
+});
+
+test('複数の変数を宣言するときは shared、ループ変数・declare・var は対象外', () => {
+  const all = declKinds('function f(xs) { const a = 1, b = 2; for (const x of xs) {} for (let i = 0; i < 1; i++) {} }');
+  const ks = all.filter(Boolean);
+  assert.deepEqual(ks.map((k) => k.shared), [true, true]);
+  assert.ok(all.length > ks.length);
+  assert.equal(ks[0].range[0], ks[1].range[0]);
+  assert.deepEqual(declKinds('declare const q: number;\nfunction f() {}', 'f'), []);
+});
+
+test('const の切替の情報は、任意のプログラムで、範囲がキーワードを指す', () => {
+  fc.assert(fc.property(program, ({ src }) => {
+    const { flow } = flowOf(src, 'f');
+    for (const n of flow.nodes) {
+      const k = n.edit && n.edit.declKind;
+      if (!k) continue;
+      assert.ok(['const', 'let'].includes(src.slice(k.range[0], k.range[1])));
+      assert.equal(src.slice(k.range[0], k.range[1]), k.kind);
+      assert.equal(typeof k.canConst, 'boolean');
+    }
+  }), { numRuns: 150 });
+});

@@ -40,6 +40,10 @@ function plan(source, edit) {
     case 'operator':
       if (typeof value !== 'string' || !Array.isArray(edit.options) || !edit.options.includes(value)) return fail('この演算子には差し替えられません');
       return replace(start, end, value);
+    case 'declKind':
+      if (value !== 'const' && value !== 'let') return fail('宣言の種類は、const か let です');
+      if (source.slice(start, end) !== 'const' && source.slice(start, end) !== 'let') return fail('宣言の種類を書き換える位置が、不正です');
+      return replace(start, end, value);
     case 'literal': {
       if (typeof value !== 'string' || value.length > MAX_EDIT_TEXT) return fail('値が不正です');
       if (edit.kind === 'number') {

@@ -95,3 +95,16 @@ test('任意のプログラムの任意の編集で、範囲の外は 1 文字�
     assert.ok(errs(r.source) <= errs(src));
   }), { numRuns: 150 });
 });
+
+test('const と let を、キーワードだけ入れ替える。let x; を const にする変更は、解析エラーが増えるので断る', () => {
+  const src = 'function f() {\n  let a = 1;\n  let b;\n  const c = 2;\n  use(a, b, c);\n}\nfunction use() {}';
+  const [a, b, c] = flowOf(src).nodes.filter((n) => n.kind === 'declare').map((n) => n.edit.declKind);
+  assert.equal(apply(src, { type: 'declKind', range: a.range, value: 'const' }).source, src.replace('let a', 'const a'));
+  assert.equal(apply(src, { type: 'declKind', range: c.range, value: 'let' }).source, src.replace('const c', 'let c'));
+  const r = apply(src, { type: 'declKind', range: b.range, value: 'const' });
+  assert.equal(r.ok, false);
+  assert.match(r.reason, /解析できなくなる/);
+  assert.equal(apply(src, { type: 'declKind', range: a.range, value: 'let' }).ok, false);
+  for (const value of ['var', '', null, undefined, 5, 'CONST']) assert.equal(apply(src, { type: 'declKind', range: a.range, value }).ok, false);
+  for (const range of [[0, 3], [NaN, 3], [5, 2], null]) assert.equal(apply(src, { type: 'declKind', range, value: 'const' }).ok, false);
+});

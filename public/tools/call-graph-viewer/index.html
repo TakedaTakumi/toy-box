@@ -145,6 +145,11 @@ body[data-view="flow"] .crumbs { display: flex; }
 .nv-editing .nv-lit, .nv-editing .nv-del, .nv-editing .nv-op-hit { cursor: pointer; }
 .nv-editing .nv-lit:hover .nv-field { stroke: var(--sel); }
 .nv-editing .nv-del { display: inline; }
+.nv-kind { display: none; }
+.nv-editing .nv-kind { display: inline; cursor: pointer; }
+.nv-kind rect { fill: rgba(255, 255, 255, 0.9); stroke: rgba(0, 0, 0, 0.35); }
+.nv-kind path { stroke: #222; stroke-width: 2; }
+.nv-kind.blocked { cursor: not-allowed; opacity: 0.55; }
 .nv-del circle { fill: var(--warn); }
 .nv-del text { fill: #fff; font-size: 12px; pointer-events: none; }
 .nv-op-hit { fill: transparent; pointer-events: none; }
@@ -555,6 +560,13 @@ function renderFlow(entry, flow) {
       if (type === 'literal') {
         const lit = ((d.inputs || []).find((i) => i.id === slotId) || {}).literal;
         if (lit) applyNodeEdit({ type: 'literal', kind: lit.kind, range: lit.range, quote: lit.quote, value }, nodeId);
+      } else if (type === 'declKind' && d.edit && d.edit.declKind) {
+        const dk = d.edit.declKind;
+        if (value === 'const' && !dk.canConst) {
+          notice(dk.reason || 'const にできません');
+          return;
+        }
+        applyNodeEdit({ type: 'declKind', range: dk.range, value }, nodeId);
       } else if (type === 'operator' && d.edit && d.edit.operator) {
         applyNodeEdit({ type: 'operator', range: d.edit.operator.range, options: d.edit.operator.options, value }, nodeId);
       } else if (type === 'remove' && d.edit && d.edit.remove) {
@@ -629,6 +641,16 @@ function editControls(d) {
       control.addEventListener('change', () => apply(control.value));
     }
     field(`${slot.role}の値`, control);
+  }
+  const dk = d.edit && d.edit.declKind;
+  if (dk) {
+    const check = Object.assign(document.createElement('input'), { type: 'checkbox', checked: dk.kind === 'const' });
+    const blocked = dk.kind === 'let' && !dk.canConst;
+    check.disabled = blocked;
+    if (blocked) check.title = dk.reason;
+    check.addEventListener('change', () => applyNodeEdit({ type: 'declKind', range: dk.range, value: check.checked ? 'const' : 'let' }, d.id));
+    field(`const${dk.shared ? '（同じ宣言の変数すべて）' : ''}`, check);
+    if (blocked) box.append(Object.assign(document.createElement('span'), { className: 'edit-note', textContent: dk.reason }));
   }
   const operator = d.edit && d.edit.operator;
   if (operator) {

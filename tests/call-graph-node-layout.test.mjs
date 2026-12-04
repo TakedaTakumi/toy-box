@@ -465,3 +465,15 @@ test('壊れた編集情報は、無視される（例外を投げず、編集�
   }
   checkModel(m);
 });
+
+test('const のチェックボックスの情報は、ノードの編集情報になる。壊れた値は、持たない', () => {
+  const m = modelOf('function f(a) { const x = 1; let y = 2; y = 3; var v = 4; use(x, y, v); }\nfunction use() {}');
+  const ks = m.nodes.filter((n) => n.kind === 'declare').map((n) => n.edit.declKind);
+  assert.deepEqual(ks.map((k) => k && [k.kind, k.canConst]), [['const', true], ['let', false], null]);
+  assert.match(ks[1].reason, /再代入/);
+  const flow = flowOf('function f() { const x = 1; }');
+  for (const declKind of [null, 5, { kind: 'var' }, { kind: 'const', canConst: 'yes', reason: 3 }]) {
+    const bad = layoutNodes({ ...flow, nodes: flow.nodes.map((n) => ({ ...n, edit: { declKind } })) }, dagreLayout);
+    for (const n of bad.nodes) assert.ok(n.edit.declKind === null || (['const', 'let'].includes(n.edit.declKind.kind) && typeof n.edit.declKind.canConst === 'boolean' && typeof n.edit.declKind.reason === 'string'));
+  }
+});
