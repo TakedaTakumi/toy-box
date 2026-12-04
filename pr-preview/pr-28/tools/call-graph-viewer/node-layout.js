@@ -350,6 +350,9 @@ export function layoutNodes(flow, layoutFn) {
       edit: {
         operator: isObj(n.edit) && isObj(n.edit.operator) && Array.isArray(n.edit.operator.options) ? { text: str(n.edit.operator.text), options: n.edit.operator.options.map(str) } : null,
         remove: isObj(n.edit) && isObj(n.edit.remove),
+        declKind: isObj(n.edit) && isObj(n.edit.declKind) && (n.edit.declKind.kind === 'const' || n.edit.declKind.kind === 'let')
+          ? { kind: n.edit.declKind.kind, canConst: n.edit.declKind.canConst === true, reason: str(n.edit.declKind.reason), shared: n.edit.declKind.shared === true }
+          : null,
       },
       x,
       y,

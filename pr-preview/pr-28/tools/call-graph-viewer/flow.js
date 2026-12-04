@@ -30,6 +30,7 @@ const OPERATOR_GROUPS = [['+', '-', '*', '/', '%', '**'], ['==', '!=', '===', '!
 const COMPARISONS = new Set(['==', '!=', '===', '!==', '<', '<=', '>', '>=', 'in', 'instanceof']);
 
 export const MAX_FLOW_FIELDS = 40;
+const MAX_WRITE_SCAN_NODES = 50000;
 const MEMBER_FIELD_TYPES = new Set(['ClassProperty', 'ClassPrivateProperty', 'ClassAccessorProperty']);
 
 const memberName = (key) => (!key ? null : key.type === 'Identifier' ? key.name : key.type === 'PrivateName' && key.id ? `#${key.id.name}` : null);
@@ -556,7 +557,39 @@ export function buildFlow(source, parse, range, options = {}) {
     }
     return out;
   };
-  const emitDeclaration = (decl, preds, label) => {
+  // 関数の中で、代入・更新される名前（入れ子の関数の中も含む。同名の別の変数も区別しない保守的な集合）。調べきれないときは null
+  let writtenNames;
+  const writtenNamesOf = () => {
+    if (writtenNames !== undefined) return writtenNames;
+    const names = new Set();
+    const stack = [target];
+    let seen = 0;
+    while (stack.length) {
+      const n = stack.pop();
+      if (++seen > MAX_WRITE_SCAN_NODES) return (writtenNames = null);
+      const lhs = n.type === 'AssignmentExpression' ? n.left : n.type === 'UpdateExpression' ? n.argument : (n.type === 'ForInStatement' || n.type === 'ForOfStatement') && n.left.type !== 'VariableDeclaration' ? n.left : null;
+      if (lhs && lhs.type === 'Identifier') names.add(lhs.name);
+      else if (lhs && (lhs.type === 'ArrayPattern' || lhs.type === 'ObjectPattern')) for (const id of patternIdentifiers(lhs)) names.add(id.name);
+      for (const k of childNodes(n)) stack.push(k);
+    }
+    return (writtenNames = names);
+  };
+  // const / let の切替の編集情報。キーワードの範囲と、const にできるか
+  const declKindEdit = (decl) => {
+    if ((decl.kind !== 'const' && decl.kind !== 'let') || decl.declare || !Number.isInteger(decl.start)) return null;
+    if (src.slice(decl.start, decl.start + decl.kind.length) !== decl.kind) return null;
+    let reason = null;
+    if (decl.kind === 'let') {
+      const written = writtenNamesOf();
+      const names = decl.declarations.flatMap((d) => patternIdentifiers(d.id).map((id) => id.name));
+      if (decl.declarations.some((d) => !d.init)) reason = '初期値がないため、const にできません';
+      else if (written === null) reason = '再代入があるか、調べきれませんでした';
+      else if (names.some((nm) => written.has(nm))) reason = '再代入されているため、const にできません';
+    }
+    return { range: [decl.start, decl.start + decl.kind.length], kind: decl.kind, canConst: reason === null, ...(reason ? { reason } : {}), shared: decl.declarations.length > 1 };
+  };
+  // switchable: 文として書かれた宣言だけ、const / let を切り替えられる（for の頭の宣言は、切り替えない）
+  const emitDeclaration = (decl, preds, label, switchable = false) => {
     let cur = preds;
     const many = decl.declarations.length > 1;
     for (const d of decl.declarations) {
@@ -564,6 +597,8 @@ export function buildFlow(source, parse, range, options = {}) {
       const specs = d.init ? [{ role: '初期値', expr: d.init, direct: lw.direct, patternDefaults: d.id }] : [];
       const n = addNode('declare', many ? clip(`${decl.kind} ${slice(d)}`) : label, d, makeInfo(specs, { defs: declDefsFor(d), meta: { title: clip(slice(d.id), 20), op: decl.kind } }), lw.preds);
       if (!n) return lw.preds;
+      const declKind = switchable ? declKindEdit(decl) : null;
+      if (declKind) n.edit = { declKind };
       cur = [{ from: n.id }];
     }
     return cur;
@@ -626,7 +661,7 @@ export function buildFlow(source, parse, range, options = {}) {
         return out;
       }
       case 'VariableDeclaration':
-        return emitDeclaration(node, preds, label);
+        return emitDeclaration(node, preds, label, true);
       case 'FunctionDeclaration':
       case 'ClassDeclaration': {
         const b = node.id ? scope.lookup(node.id.name) : null;

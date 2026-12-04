@@ -314,6 +314,23 @@ export function createNodeView(container, handlers = {}) {
       });
       g.append(hit);
     }
+    // const のチェックボックス（オン＝const、オフ＝let）。ヘッダの文字の右に置く。置けない幅のときは、詳細パネルの欄を使う
+    const dk = n.edit && n.edit.declKind;
+    const bx = n.x + 10 + textWidth(n.header) + 14;
+    if (dk && bx + 18 < n.x + n.width - 40) {
+      const isConst = dk.kind === 'const';
+      const blocked = !isConst && !dk.canConst;
+      const box = el('g', { class: `nv-kind${blocked ? ' blocked' : ''}`, role: 'checkbox', 'aria-checked': String(isConst), 'aria-disabled': String(blocked), 'aria-label': `const${dk.shared ? '（同じ宣言の変数すべて）' : ''}` });
+      box.append(el('title', {}, blocked ? dk.reason : `チェックを${isConst ? '外す' : '入れる'}と ${isConst ? 'let' : 'const'} に書き換えます${dk.shared ? '（同じ宣言の変数すべて）' : ''}`));
+      box.append(el('rect', { x: bx, y: n.y + HEADER_H / 2 - 7, width: 14, height: 14, rx: 3 }));
+      if (isConst) box.append(el('path', { d: `M ${bx + 3} ${n.y + HEADER_H / 2} l 3 3 l 5 -6`, fill: 'none' }));
+      box.addEventListener('click', (ev) => {
+        if (!editing) return;
+        ev.stopPropagation();
+        onEdit({ nodeId: n.id, type: 'declKind', value: isConst ? 'let' : 'const' });
+      });
+      g.append(box);
+    }
     if (n.edit && n.edit.remove) {
       const del = el('g', { class: 'nv-del', role: 'button', 'aria-label': 'この文を削除' });
       del.append(el('circle', { cx: n.x + n.width - 40, cy: n.y + HEADER_H / 2, r: 8 }), el('text', { x: n.x + n.width - 40, y: n.y + HEADER_H / 2, 'text-anchor': 'middle', 'dominant-baseline': 'central' }, '×'));
