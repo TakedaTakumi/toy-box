@@ -139,9 +139,32 @@ body[data-view="flow"] .crumbs { display: flex; }
 .nv-dropdown { cursor: pointer; }
 .nv-dropdown:hover .nv-field { stroke: var(--sel); }
 .nv-field-text { fill: var(--ink); }
+/* 編集モードのとき、値・演算子・削除が、ノード上で編集できる */
+.nv-lit-field, .nv-del { display: none; }
+.nv-editing .nv-lit-field { display: inline; }
+.nv-editing .nv-lit, .nv-editing .nv-del, .nv-editing .nv-op-hit { cursor: pointer; }
+.nv-editing .nv-lit:hover .nv-field { stroke: var(--sel); }
+.nv-editing .nv-del { display: inline; }
+.nv-kind { display: none; }
+.nv-editing .nv-kind { display: inline; }
+.nv-kind-seg { cursor: pointer; }
+.nv-kind-seg rect { fill: var(--bg); stroke: var(--line); }
+.nv-kind-seg text { fill: var(--muted); font-size: 11px; pointer-events: none; }
+.nv-kind-seg.on rect { fill: var(--sel); stroke: var(--sel); }
+.nv-kind-seg.on text { fill: #fff; font-weight: 600; }
+.nv-kind-seg.blocked { cursor: not-allowed; opacity: 0.5; }
+.nv-del circle { fill: var(--warn); }
+.nv-del text { fill: #fff; font-size: 12px; pointer-events: none; }
+.nv-op-hit { fill: transparent; pointer-events: none; }
+.nv-editing .nv-op-hit { pointer-events: all; fill: rgba(255, 255, 255, 0.14); stroke: rgba(255, 255, 255, 0.7); stroke-dasharray: 3 2; }
+.nv-edit-input { position: absolute; z-index: 6; box-sizing: border-box; padding: 0 6px; font: inherit; font-size: 0.8125rem; color: var(--ink); background: var(--surface); border: 2px solid var(--sel); border-radius: 4px; }
 #graph { position: relative; }
 .nv-menu { position: absolute; z-index: 5; min-width: 170px; max-height: 260px; overflow: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18); font-size: 0.8125rem; }
 .nv-menu[hidden] { display: none; }
+.edit-box { margin-top: 6px; padding: 6px 8px; border: 1px dashed var(--warn); border-radius: 6px; display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+.edit-box label { display: inline-flex; gap: 4px; align-items: center; }
+.edit-box input[type="text"] { width: 9em; }
+.edit-box .edit-note { color: var(--muted); }
 .nv-menu-head { padding: 6px 10px; color: var(--muted); font-size: 0.6875rem; border-bottom: 1px solid var(--line); }
 .nv-menu-item { display: block; width: 100%; text-align: left; border: 0; border-radius: 0; padding: 5px 10px; font-family: var(--mono); font-size: 0.75rem; background: transparent; }
 .nv-menu-item:hover:not(:disabled) { background: var(--bg); }
@@ -207,6 +230,7 @@ body[data-view="flow"] .calls-only, body:not([data-view="flow"]) .flow-only { di
       </span>
       <label class="calls-only"><input type="checkbox" id="showExt" checked>外部の呼び出しを表示</label>
       <label class="flow-only"><input type="checkbox" id="showData">変数の定義元の配線を常に表示</label>
+      <label class="flow-only" title="オンのとき、プルダウンの選択・値・演算子・文の削除で、ソースを書き換えます"><input type="checkbox" id="editMode">編集モード（ソースを書き換える）</label>
       <button type="button" id="fit">全体表示</button>
     </div>
     <div id="crumbs" class="crumbs" aria-label="今見ている関数"></div>
@@ -221,6 +245,7 @@ body[data-view="flow"] .calls-only, body:not([data-view="flow"]) .flow-only { di
 <script src="https://cdn.jsdelivr.net/npm/cytoscape-dagre@2.5.0/cytoscape-dagre.js" integrity="sha384-u69h9ebXeSjlg6q/rb1zKTRAGu/h8deCl0409xpS/QJctMKnc4M9Fzkm01VOQdeF" crossorigin="anonymous"></script>
 <script type="module">
 import { analyze, PARSER_OPTIONS } from './analyze.js';
+import { applyEdit } from './source-edit.js';
 import { buildFlow } from './flow.js';
 import { layoutNodes, makeDagreLayout } from './node-layout.js';
 import { createNodeView } from './node-view.js';
@@ -271,6 +296,7 @@ let lastResult = { nodes: [], edges: [], calls: [], warnings: [] };
 // 中に入った関数の道筋。空なら呼び出しグラフを表示している
 let trail = [];
 let nodeView = null;
+let analyzedSource = '';
 let flowById = new Map();
 let nodeById = new Map();
 // 解決できた呼び出しの、呼び出し式の位置 → 接続先のノード ID
@@ -531,6 +557,30 @@ function renderFlow(entry, flow) {
     onEnter: (id) => enterFromFlowNode(flowById.get(id)),
     onBackground: clearSelection,
     // プルダウンの候補を選ぶと、その変数を定義するノードへ移動する（ソースは書き換えない）
+    onEdit: ({ nodeId, slotId, type, value }) => {
+      const d = flowById.get(nodeId);
+      if (!d) return;
+      if (type === 'literal') {
+        const lit = ((d.inputs || []).find((i) => i.id === slotId) || {}).literal;
+        if (lit) applyNodeEdit({ type: 'literal', kind: lit.kind, range: lit.range, quote: lit.quote, value }, nodeId);
+      } else if (type === 'declKind' && d.edit && d.edit.declKind) {
+        const dk = d.edit.declKind;
+        if (value === 'const' && !dk.canConst) {
+          notice(dk.reason || 'const にできません');
+          return;
+        }
+        applyNodeEdit({ type: 'declKind', range: dk.range, value }, nodeId);
+      } else if (type === 'operator' && d.edit && d.edit.operator) {
+        applyNodeEdit({ type: 'operator', range: d.edit.operator.range, options: d.edit.operator.options, value }, nodeId);
+      } else if (type === 'remove' && d.edit && d.edit.remove) {
+        applyNodeEdit({ type: 'remove', range: d.edit.remove.range }, null);
+      }
+    },
+    onPickOption: ({ nodeId, slotId, option }) => {
+      const slot = ((flowById.get(nodeId) || {}).inputs || []).find((i) => i.id === slotId);
+      if (!slot || !slot.variable || !Array.isArray(slot.variable.range) || !option) return;
+      applyNodeEdit({ type: 'variable', range: slot.variable.range, value: option.name }, nodeId);
+    },
     onPickVariable: (id) => {
       if (!flowById.has(id)) return;
       nodeView.select(id);
@@ -539,6 +589,7 @@ function renderFlow(entry, flow) {
   });
   nodeView.render(model);
   nodeView.setReadsVisible($('showData').checked);
+  nodeView.setEditing($('editMode').checked);
 
   const count = flow.nodes.filter((n) => n.kind !== 'start' && n.kind !== 'end').length;
   setStat(`${entry.name}：文 ${count} 件`);
@@ -567,6 +618,85 @@ function flowTargets(d) {
     out.push({ label: nested.label, title: `${nested.line}行目の関数`, entry: { name: nested.label, range: nested.range, kind: 'function' } });
   }
   return out;
+}
+
+// ノードの編集（編集モード）。リテラル・演算子・文の削除。変数は、プルダウンで差し替える
+function editControls(d) {
+  const box = document.createElement('div');
+  box.className = 'edit-box';
+  const field = (text, control) => {
+    const l = document.createElement('label');
+    l.append(`${text} `, control);
+    box.append(l);
+  };
+  for (const slot of d.inputs || []) {
+    if (!slot.literal) continue;
+    const lit = slot.literal;
+    const apply = (value) => applyNodeEdit({ type: 'literal', kind: lit.kind, range: lit.range, quote: lit.quote, value }, d.id);
+    let control;
+    if (lit.kind === 'boolean') {
+      control = document.createElement('select');
+      for (const v of ['true', 'false']) control.append(Object.assign(document.createElement('option'), { value: v, textContent: v, selected: v === lit.text }));
+      control.addEventListener('change', () => apply(control.value));
+    } else {
+      control = Object.assign(document.createElement('input'), { type: 'text', value: lit.text });
+      control.setAttribute('aria-label', `${slot.role}の値`);
+      control.addEventListener('change', () => apply(control.value));
+    }
+    field(`${slot.role}の値`, control);
+  }
+  const dk = d.edit && d.edit.declKind;
+  if (dk) {
+    const check = Object.assign(document.createElement('input'), { type: 'checkbox', checked: dk.kind === 'const' });
+    const blocked = dk.kind === 'let' && !dk.canConst;
+    check.disabled = blocked;
+    if (blocked) check.title = dk.reason;
+    check.addEventListener('change', () => applyNodeEdit({ type: 'declKind', range: dk.range, value: check.checked ? 'const' : 'let' }, d.id));
+    field(`const${dk.shared ? '（同じ宣言の変数すべて）' : ''}`, check);
+    if (blocked) box.append(Object.assign(document.createElement('span'), { className: 'edit-note', textContent: dk.reason }));
+  }
+  const operator = d.edit && d.edit.operator;
+  if (operator) {
+    const control = document.createElement('select');
+    for (const v of operator.options) control.append(Object.assign(document.createElement('option'), { value: v, textContent: v, selected: v === operator.text }));
+    control.addEventListener('change', () => applyNodeEdit({ type: 'operator', range: operator.range, options: operator.options, value: control.value }, d.id));
+    field('演算子', control);
+  }
+  if (d.edit && d.edit.remove) {
+    const b = Object.assign(document.createElement('button'), { type: 'button', textContent: 'この文を削除' });
+    b.addEventListener('click', () => applyNodeEdit({ type: 'remove', range: d.edit.remove.range }, null));
+    box.append(b);
+  }
+  if (box.childElementCount === 0) box.append(Object.assign(document.createElement('span'), { className: 'edit-note', textContent: '編集できる値はありません（変数は、プルダウンで差し替えられます）' }));
+  return box;
+}
+
+// ソース欄を書き換えて、再解析し、同じ関数の図を作り直す
+function applyNodeEdit(edit, keepNodeId) {
+  const r = applyEdit(src.value, analyzedSource, edit, parseSource);
+  if (!r.ok) {
+    // 入力欄を元の値に戻してから、理由を出す
+    const cur = nodeView && nodeView.getSelected();
+    if (cur && flowById.has(cur)) selectFlowNode(flowById.get(cur));
+    notice(r.reason);
+    return;
+  }
+  const path = trail.map((e) => ({ name: e.name, kind: e.kind }));
+  // ソース欄が見えているときは、元に戻せる（Ctrl+Z）書き換えにする
+  src.focus({ preventScroll: true });
+  src.setSelectionRange(r.start, r.end);
+  const done = r.text === '' ? document.execCommand('delete') : document.execCommand('insertText', false, r.text);
+  if (!done || src.value !== r.source) src.value = r.source;
+  run();
+  for (const p of path) {
+    const target = lastResult.nodes.find((n) => n.name === p.name && n.kind === p.kind && n.range);
+    if (!target) break;
+    enterFlow({ name: target.name, range: target.range, kind: target.kind });
+  }
+  if (keepNodeId && nodeView && flowById.has(keepNodeId)) {
+    nodeView.select(keepNodeId);
+    selectFlowNode(flowById.get(keepNodeId));
+  }
 }
 
 function selectFlowNode(d) {
@@ -602,6 +732,7 @@ function selectFlowNode(d) {
     }
     info.append(row);
   }
+  if ($('editMode').checked) info.append(editControls(d));
   jumpToLine(d.line);
 }
 
@@ -696,6 +827,7 @@ function run() {
   if (!parse) return;
   try {
     const result = analyze(src.value, parseSource);
+    analyzedSource = src.value;
     nodeById = new Map(result.nodes.map((n) => [n.id, n]));
     callTargets = new Map(result.calls.map((c) => [c.callId, c.to]));
     render(result);
@@ -715,6 +847,12 @@ document.addEventListener('keydown', (ev) => {
   goTo(trail.length - 1);
 });
 $('showExt').addEventListener('change', () => { if (trail.length === 0) render(lastResult); });
+$('editMode').addEventListener('change', () => {
+  if (!nodeView) return;
+  nodeView.setEditing($('editMode').checked);
+  const cur = nodeView.getSelected();
+  if (cur && flowById.has(cur)) selectFlowNode(flowById.get(cur));
+});
 $('showData').addEventListener('change', () => { if (nodeView) nodeView.setReadsVisible($('showData').checked); });
 $('fit').addEventListener('click', () => (nodeView ? nodeView.fit() : fitView()));
 $('sample').addEventListener('click', () => { src.value = SAMPLE; run(); });
