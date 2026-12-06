@@ -431,3 +431,63 @@ test('準備のノードの配置・入力が不正でも、例外を投げず�
   assert.ok(m.warnings.some((w) => w.type === 'layout-error'));
   checkNoOverlap(m);
 });
+
+// --- ノード上の編集 ---
+test('リテラルの入力は、種類と値を持つピンになり、演算子と削除は、ノードの編集情報になる', () => {
+  const m = modelOf('function f(a) {\n  const n = 10;\n  g(a, "s", true);\n  return a + n;\n}\nfunction g() {}');
+  const lits = m.nodes.flatMap((n) => n.dataIn.filter((p) => p.literal).map((p) => `${p.literal.kind}:${p.literal.text}`));
+  assert.deepEqual(lits, ['number:10', 'string:s', 'boolean:true']);
+  assert.ok(m.nodes.flatMap((n) => n.dataIn).filter((p) => p.literal).every((p) => !p.dropdown));
+  const op = m.nodes.find((n) => n.kind === 'binop');
+  assert.deepEqual(op.edit.operator.options.includes('-'), true);
+  assert.equal(op.edit.operator.text, '+');
+  assert.equal(m.nodes.find((n) => n.header.startsWith('関数: g')).edit.remove, true);
+  assert.equal(m.nodes.find((n) => n.kind === 'start').edit.remove, false);
+  checkModel(m);
+  checkNoOverlap(m);
+});
+
+test('壊れた編集情報は、無視される（例外を投げず、編集できない）', () => {
+  const flow = flowOf('function f(a) { g(a, 1); }\nfunction g() {}');
+  const bad = {
+    ...flow,
+    nodes: flow.nodes.map((n, i) => ({
+      ...n,
+      edit: [null, 5, { operator: { options: 'x' }, remove: 3 }, { operator: null }][i % 4],
+      inputs: n.inputs.map((s) => ({ ...s, literal: [null, 7, { kind: 'object', text: 1 }, { kind: 'number' }][i % 4] })),
+    })),
+  };
+  const m = layoutNodes(bad, dagreLayout);
+  for (const n of m.nodes) {
+    assert.ok(n.edit.operator === null || Array.isArray(n.edit.operator.options));
+    assert.equal(typeof n.edit.remove, 'boolean');
+    for (const p of n.dataIn) if (p.literal) assert.ok(['number', 'string', 'boolean'].includes(p.literal.kind) && typeof p.literal.text === 'string');
+  }
+  checkModel(m);
+});
+
+test('const のチェックボックスの情報は、ノードの編集情報になる。壊れた値は、持たない', () => {
+  const m = modelOf('function f(a) { const x = 1; let y = 2; y = 3; var v = 4; use(x, y, v); }\nfunction use() {}');
+  const ks = m.nodes.filter((n) => n.kind === 'declare').map((n) => n.edit.declKind);
+  assert.deepEqual(ks.map((k) => k && [k.kind, k.canConst]), [['const', true], ['let', false], null]);
+  assert.match(ks[1].reason, /再代入/);
+  const flow = flowOf('function f() { const x = 1; }');
+  for (const declKind of [null, 5, { kind: 'var' }, { kind: 'const', canConst: 'yes', reason: 3 }]) {
+    const bad = layoutNodes({ ...flow, nodes: flow.nodes.map((n) => ({ ...n, edit: { declKind } })) }, dagreLayout);
+    for (const n of bad.nodes) assert.ok(n.edit.declKind === null || (['const', 'let'].includes(n.edit.declKind.kind) && typeof n.edit.declKind.canConst === 'boolean' && typeof n.edit.declKind.reason === 'string'));
+  }
+});
+
+test('const / let のトグルの行は、const・let の宣言ノードにだけあり、ノードの内側に収まる', () => {
+  const m = modelOf('function f(xs) { const a = 1; let b = 2; var c = 3; for (const x of xs) {} use(a, b, c); }\nfunction use() {}');
+  const withKind = m.nodes.filter((n) => n.rows.some((r) => r.type === 'kind'));
+  assert.deepEqual(withKind.map((n) => n.edit.declKind.kind), ['const', 'let']);
+  assert.ok(m.nodes.filter((n) => n.kind === 'declare').length > withKind.length);
+  for (const n of withKind) {
+    const r = n.rows.find((x) => x.type === 'kind');
+    assert.ok(r.x >= n.x && r.x + 112 <= n.x + n.width && r.y > n.y && r.y < n.y + n.height, n.header);
+    assert.equal(n.rows.filter((x) => x.type === 'kind').length, 1);
+  }
+  checkModel(m);
+  checkNoOverlap(m);
+});

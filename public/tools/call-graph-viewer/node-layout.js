@@ -149,24 +149,29 @@ function draft(node, groups) {
   for (const n of nested.slice(0, MAX_CALL_ROWS)) rows.push({ type: 'nested', text: str(n.label) });
   const nestedMore = Math.max(0, (Number.isInteger(node.nestedMore) ? node.nestedMore : 0) + Math.max(0, nested.length - MAX_CALL_ROWS));
   if (nestedMore > 0) rows.push({ type: 'more', text: `ほか ${nestedMore} 件の関数` });
+  // const / let の切替の行。編集モードのときだけ描くが、高さは、常に確保する
+  const dk = isObj(node.edit) && isObj(node.edit.declKind) && (node.edit.declKind.kind === 'const' || node.edit.declKind.kind === 'let');
+  if (dk) rows.push({ type: 'kind', text: '' });
 
   // ピンの行。左：実行の入口と、データの入力（プルダウンは、識別子そのものの入力）。右：実行の出口と、データの出力（呼び出しの戻り値・定義する変数）
   const left = [];
   if (node.kind !== 'start' && node.pure !== true) left.push({ type: 'exec' });
   for (const i of inputs) {
     const variable = isObj(i.variable) && typeof i.variable.binding === 'string' ? { name: str(i.variable.name), binding: i.variable.binding } : null;
+    const editable = !!variable && isObj(i.variable) && Array.isArray(i.variable.range);
+    const literal = !variable && isObj(i.literal) && ['number', 'string', 'boolean'].includes(i.literal.kind) ? { kind: i.literal.kind, text: str(i.literal.text) } : null;
     // フィールドのプルダウンは、候補をスロットが持つ（変数のように、スコープから求めない）
     const fieldOptions = variable && Array.isArray(i.options)
       ? i.options.filter(isObj).map((o) => ({ binding: `field:${str(o.name)}`, name: str(o.name), type: '', kind: 'field', node: typeof o.node === 'string' ? o.node : null }))
       : null;
-    left.push({ type: 'data', slotId: i.id, label: variable ? clipLabel(`${str(i.role)} ▾ ${variable.name}`, 28) : slotLabel(i), variable, fieldOptions });
+    left.push({ type: 'data', slotId: i.id, label: variable ? clipLabel(`${str(i.role)} ▾ ${variable.name}`, 28) : slotLabel(i), variable, fieldOptions, editable, literal });
   }
   const right = groups.map((g) => ({ type: 'exec', key: g.key, kind: g.kind, label: g.label }));
   for (const o of outputs) right.push({ type: 'data', outId: o.id, label: outLabel(o), binding: typeof o.binding === 'string' ? o.binding : null, special: str(o.special) });
   const pinRows = Math.max(1, left.length, right.length);
 
   let w = header.length * CHAR_W * 1.1 + 2 * PAD + 24;
-  for (const r of rows) w = Math.max(w, r.text.length * CHAR_W + 2 * PAD + 24);
+  for (const r of rows) w = Math.max(w, r.type === 'kind' ? 2 * PAD + 130 : r.text.length * CHAR_W + 2 * PAD + 24);
   for (let i = 0; i < pinRows; i++) {
     const ll = left[i] && left[i].label ? left[i].label.length : 0;
     const rl = right[i] && right[i].label ? right[i].label.length : 0;
@@ -344,6 +349,14 @@ export function layoutNodes(flow, layoutFn) {
       line: Number.isInteger(n.line) ? n.line : 1,
       endLine: Number.isInteger(n.endLine) ? n.endLine : (Number.isInteger(n.line) ? n.line : 1),
       unreachable: n.unreachable === true,
+      // 編集できる演算子と、文の削除（範囲は、図の外で、制御フローのノードから引く）
+      edit: {
+        operator: isObj(n.edit) && isObj(n.edit.operator) && Array.isArray(n.edit.operator.options) ? { text: str(n.edit.operator.text), options: n.edit.operator.options.map(str) } : null,
+        remove: isObj(n.edit) && isObj(n.edit.remove),
+        declKind: isObj(n.edit) && isObj(n.edit.declKind) && (n.edit.declKind.kind === 'const' || n.edit.declKind.kind === 'let')
+          ? { kind: n.edit.declKind.kind, canConst: n.edit.declKind.canConst === true, reason: str(n.edit.declKind.reason), shared: n.edit.declKind.shared === true }
+          : null,
+      },
       x,
       y,
       width: d.width,
@@ -352,7 +365,7 @@ export function layoutNodes(flow, layoutFn) {
       outPins: d.right.filter((p) => p.type === 'exec').map((p) => ({ id: `${n.id}:out:${p.key}`, ...at(p) })),
       dataIn: (() => {
         const options = d.left.some((p) => p.type === 'data' && p.variable && !p.fieldOptions) ? optionsOf(n) : [];
-        return d.left.filter((p) => p.type === 'data').map((p) => ({ id: `${n.id}:d:in:${p.slotId}`, ...at(p), dropdown: !!p.variable, ...(p.variable ? { variable: p.variable, options: p.fieldOptions || options } : {}) }));
+        return d.left.filter((p) => p.type === 'data').map((p) => ({ id: `${n.id}:d:in:${p.slotId}`, ...at(p), dropdown: !!p.variable, editable: p.editable === true, ...(p.literal ? { literal: p.literal } : {}), ...(p.variable ? { variable: p.variable, options: p.fieldOptions || options } : {}) }));
       })(),
       dataOut: d.right.filter((p) => p.type === 'data').map((p) => ({ id: `${n.id}:d:out:${p.outId}`, ...at(p) })),
       bodyLines: d.bodyLines.map(at),
