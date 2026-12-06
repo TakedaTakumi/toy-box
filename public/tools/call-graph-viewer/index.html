@@ -579,7 +579,7 @@ function renderFlow(entry, flow) {
     onPickOption: ({ nodeId, slotId, option }) => {
       const slot = ((flowById.get(nodeId) || {}).inputs || []).find((i) => i.id === slotId);
       if (!slot || !slot.variable || !Array.isArray(slot.variable.range) || !option) return;
-      applyNodeEdit({ type: 'variable', range: slot.variable.range, value: option.name }, nodeId);
+      applyNodeEdit({ type: 'variable', range: slot.variable.range, value: option.name, shorthandKey: slot.variable.shorthandKey }, nodeId);
     },
     onPickVariable: (id) => {
       if (!flowById.has(id)) return;

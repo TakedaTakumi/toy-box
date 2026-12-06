@@ -281,7 +281,7 @@ export function buildFlow(source, parse, range, options = {}) {
           };
           const member = (p) => {
             if (p.type === 'SpreadElement') return { role: '…', expr: p, ops: down(p.argument, false) };
-            if (p.type === 'ObjectProperty') return { role: keyName(p), expr: p.value, noEdit: p.shorthand === true, ops: [...(p.computed ? down(p.key, false) : []), ...down(p.value, false)] };
+            if (p.type === 'ObjectProperty') return { role: keyName(p), expr: p.value, ...(p.shorthand === true && !p.computed && p.key.type === 'Identifier' ? { shorthandKey: p.key.name } : {}), ops: [...(p.computed ? down(p.key, false) : []), ...down(p.value, false)] };
             return { role: keyName(p), text: 'ƒ', expr: p, ops: [] };
           };
           const shown = n.properties.slice(0, MAX_FLOW_ARGS).map(member);
@@ -465,12 +465,14 @@ export function buildFlow(source, parse, range, options = {}) {
         const b = scope.lookup(main.name);
         if (b && VARIABLE_KINDS.has(b.kind) && b.fnDepth <= 1) {
           slot.variable = { name: main.name, binding: b.id };
-          // 書き込み先と、省略形のプロパティ（{ x }）は、差し替えない
-          const range = !sp.targetOf && !sp.noEdit ? rangeOf(main) : null;
+          const range = rangeOf(main);
           if (range && slice(main) === main.name) slot.variable.range = range;
+          // 書き込み先は、const の変数に差し替えられない。省略形のプロパティ（{ x }）は、キーを保って { x: y } に展開する
+          if (sp.targetOf) slot.variable.write = true;
+          if (sp.shorthandKey && sp.shorthandKey === main.name) slot.variable.shorthandKey = sp.shorthandKey;
           text = main.name;
         }
-      } else if (!sp.exprs && !sp.targetOf && !sp.noEdit && main) {
+      } else if (!sp.exprs && !sp.targetOf && main) {
         const lit = literalEdit(main);
         if (lit) slot.literal = lit;
       }
@@ -505,7 +507,7 @@ export function buildFlow(source, parse, range, options = {}) {
     const directOf = (list) => list.filter((o) => nodeOf.has(o)).map((o) => ({ op: o, id: nodeOf.get(o) }));
     const args = op.node.arguments || [];
     const specs = [];
-    for (const o of op.operands || []) specs.push({ role: o.role, expr: o.expr, direct: directOf(o.ops), ...(o.text !== undefined ? { text: o.text } : {}), ...(o.exprs ? { exprs: o.exprs } : {}), ...(o.noEdit ? { noEdit: true } : {}) });
+    for (const o of op.operands || []) specs.push({ role: o.role, expr: o.expr, direct: directOf(o.ops), ...(o.text !== undefined ? { text: o.text } : {}), ...(o.exprs ? { exprs: o.exprs } : {}), ...(o.shorthandKey ? { shorthandKey: o.shorthandKey } : {}) });
     if (op.kind === 'method') specs.push({ role: '対象', expr: op.callee.object, direct: directOf(op.objOps) });
     if (isCall(op)) args.slice(0, MAX_FLOW_ARGS).forEach((a, i) => specs.push({ role: '引数', expr: a, direct: directOf(op.argOps[i]) }));
     if (isCall(op) && args.length > MAX_FLOW_ARGS) {
@@ -521,7 +523,10 @@ export function buildFlow(source, parse, range, options = {}) {
     });
     if (op.kind === 'closure') info.outputs = [{ id: 'r', name: '関数', type: null, binding: null, special: 'result' }];
     if (op.kind === 'prop') {
-      info.inputs = [{ id: 'i0', role: 'フィールド', text: op.fieldName, reads: [], values: [], variable: { name: op.fieldName, binding: `field:${op.fieldName}` } }];
+      // フィールド名は、ドットの後ろの識別子だけを書き換える（this[k] や #private は、差し替えない）
+      const prop = op.node.property;
+      const fieldRange = !op.node.computed && prop && prop.type === 'Identifier' && slice(prop) === op.fieldName ? rangeOf(prop) : null;
+      info.inputs = [{ id: 'i0', role: 'フィールド', text: op.fieldName, reads: [], values: [], variable: { name: op.fieldName, binding: `field:${op.fieldName}`, ...(fieldRange ? { range: fieldRange } : {}) } }];
       info.outputs = [{ id: 'r', name: op.fieldName, type: null, binding: null, special: 'result' }];
     }
     const made = addNode(op.kind, labels.get(op) || clip(slice(op.awaitNode || op.node)), op.node, info, preds);

@@ -409,7 +409,7 @@ test('代入は、対象（変数）と値の入力を持ち、新しい定義�
   assert.deepEqual(kinds(flow), ['start', 'func', 'assign', 'end']);
   const assign = flow.nodes[2];
   assert.deepEqual(assign.inputs.map((i) => `${i.role}:${i.text}`), ['対象:x', '値:‹g›']);
-  assert.deepEqual(assign.inputs[0].variable, { name: 'x', binding: assign.inputs[0].variable.binding });
+  assert.deepEqual(assign.inputs[0].variable, { name: 'x', binding: assign.inputs[0].variable.binding, range: [16, 17], write: true });
   assert.deepEqual(assign.inputs[0].reads.map((r) => r.name), ['x']);
   assert.deepEqual(assign.outputs.map((o) => o.name), ['x']);
   assert.deepEqual(valueWires(flow), ['g(x)->x += g(x);']);
@@ -855,10 +855,10 @@ test('識別子・リテラル・演算子・文の範囲は、ソースの該�
   assert.deepEqual(edits.filter(([k]) => k === 'remove').map(([, r]) => rangeText(src, r)), ['g(a, "s", true);']);
 });
 
-test('書き込み先・省略形のプロパティ・if の本体の文は、差し替えも削除もできない', () => {
+test('書き込み先・省略形のプロパティは差し替えられ、if の本体の文は削除できない', () => {
   const { flow } = flowOf('function f(a, b) { let x = 0; x = a; const o = { a, k: b }; if (a) g(b); }\nfunction g() {}', 'f');
   const vars = editsOf(flow).filter(([k]) => k === 'variable').map(([, , name]) => name);
-  assert.deepEqual(vars.sort(), ['a', 'a', 'b', 'b']);
+  assert.deepEqual(vars.sort(), ['a', 'a', 'a', 'b', 'b', 'x']);
   assert.ok(!flow.nodes.some((n) => n.edit && n.edit.remove && n.label === 'g(b);'));
   assert.ok(flow.nodes.some((n) => n.edit && n.edit.remove && n.label === 'x = a;'));
 });

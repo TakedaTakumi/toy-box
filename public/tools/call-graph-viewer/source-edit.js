@@ -36,6 +36,13 @@ function plan(source, edit) {
   switch (edit.type) {
     case 'variable':
       if (typeof value !== 'string' || !IDENTIFIER.test(value) || RESERVED.has(value)) return fail('変数名として使えません');
+      // 省略形のプロパティ（{ x }）は、キーを保って { x: y } に展開する
+      if (edit.shorthandKey !== undefined) {
+        if (typeof edit.shorthandKey !== 'string' || !IDENTIFIER.test(edit.shorthandKey)) return fail('省略形のキーが不正です');
+        if (source.slice(start, end) !== edit.shorthandKey) return fail('省略形を書き換える位置が、不正です');
+        if (value === edit.shorthandKey) return fail('変更がありません');
+        return replace(start, end, `${edit.shorthandKey}: ${value}`);
+      }
       return replace(start, end, value);
     case 'operator':
       if (typeof value !== 'string' || !Array.isArray(edit.options) || !edit.options.includes(value)) return fail('この演算子には差し替えられません');

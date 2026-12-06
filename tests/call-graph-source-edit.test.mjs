@@ -108,3 +108,37 @@ test('const と let を、キーワードだけ入れ替える。let x; を cons
   for (const value of ['var', '', null, undefined, 5, 'CONST']) assert.equal(apply(src, { type: 'declKind', range: a.range, value }).ok, false);
   for (const range of [[0, 3], [NaN, 3], [5, 2], null]) assert.equal(apply(src, { type: 'declKind', range, value: 'const' }).ok, false);
 });
+
+test('書き込み先・this.x のフィールド名・省略形 { x } を差し替える', () => {
+  const src = 'class C {\n  f(a, b) {\n    let x = 0;\n    x = a;\n    x++;\n    const o = { a };\n    return this.y + o.a;\n  }\n}';
+  const flow = flowOf(src, 'C.f');
+  const pins = flow.nodes.flatMap((n) => n.inputs).filter((i) => i.variable && i.variable.range);
+  const target = pins.filter((i) => i.variable.write && i.variable.name === 'x');
+  assert.equal(target.length, 2);
+  assert.match(apply(src, { type: 'variable', range: target[0].variable.range, value: 'b' }).source, /\n {4}b = a;/);
+  assert.match(apply(src, { type: 'variable', range: target[1].variable.range, value: 'b' }).source, /\n {4}b\+\+;/);
+  const field = pins.find((i) => i.variable.binding === 'field:y');
+  assert.match(apply(src, { type: 'variable', range: field.variable.range, value: 'z' }).source, /this\.z \+ o\.a/);
+  const sh = pins.find((i) => i.variable.shorthandKey === 'a');
+  assert.match(apply(src, { type: 'variable', range: sh.variable.range, value: 'b', shorthandKey: sh.variable.shorthandKey }).source, /const o = \{ a: b \};/);
+});
+
+test('省略形の差し替えは、不正なキー・同名・位置のずれを拒否する', () => {
+  const src = 'function f(a, b) { const o = { a }; return o; }';
+  const sh = flowOf(src).nodes.flatMap((n) => n.inputs).find((i) => i.variable && i.variable.shorthandKey).variable;
+  const base = { type: 'variable', range: sh.range, value: 'b', shorthandKey: 'a' };
+  assert.equal(apply(src, base).ok, true);
+  for (const bad of [{ shorthandKey: 'b' }, { shorthandKey: '' }, { shorthandKey: 1 }, { shorthandKey: null }, { shorthandKey: 'a b' }, { value: 'a' }, { range: [0, 1] }]) {
+    assert.equal(apply(src, { ...base, ...bad }).ok, false, JSON.stringify(bad));
+  }
+});
+
+test('任意のプログラムで、変数の差し替えは、範囲が合い、構文エラーを増やさない', () => {
+  fc.assert(fc.property(program, ({ src }) => {
+    const pins = flowOf(src).nodes.flatMap((n) => n.inputs).filter((i) => i.variable && i.variable.range);
+    for (const p of pins) {
+      const r = apply(src, { type: 'variable', range: p.variable.range, value: 'zz', shorthandKey: p.variable.shorthandKey });
+      if (r.ok) assert.equal(r.source.length - src.length, p.variable.shorthandKey ? 4 + 'zz'.length : 'zz'.length - (p.variable.range[1] - p.variable.range[0]));
+    }
+  }), { numRuns: 100 });
+});
