@@ -157,7 +157,7 @@ function draft(node, groups) {
   const left = [];
   if (node.kind !== 'start' && node.pure !== true) left.push({ type: 'exec' });
   for (const i of inputs) {
-    const variable = isObj(i.variable) && typeof i.variable.binding === 'string' ? { name: str(i.variable.name), binding: i.variable.binding } : null;
+    const variable = isObj(i.variable) && typeof i.variable.binding === 'string' ? { name: str(i.variable.name), binding: i.variable.binding, write: i.variable.write === true } : null;
     const editable = !!variable && isObj(i.variable) && Array.isArray(i.variable.range);
     const literal = !variable && isObj(i.literal) && ['number', 'string', 'boolean'].includes(i.literal.kind) ? { kind: i.literal.kind, text: str(i.literal.text) } : null;
     // フィールドのプルダウンは、候補をスロットが持つ（変数のように、スコープから求めない）
