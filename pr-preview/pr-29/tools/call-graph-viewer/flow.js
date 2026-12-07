@@ -581,6 +581,41 @@ export function buildFlow(source, parse, range, options = {}) {
     }
     return (writtenNames = names);
   };
+  // 関数の中の識別子の数（名前ごと）。同名の別の変数も数える、保守的な数え方
+  let identifierCounts;
+  const identifierCountsOf = () => {
+    if (identifierCounts !== undefined) return identifierCounts;
+    const counts = new Map();
+    const stack = [target];
+    let seen = 0;
+    while (stack.length) {
+      const n = stack.pop();
+      if (++seen > MAX_WRITE_SCAN_NODES) return (identifierCounts = null);
+      if (n.type === 'Identifier') counts.set(n.name, (counts.get(n.name) || 0) + 1);
+      for (const k of childNodes(n)) stack.push(k);
+    }
+    return (identifierCounts = counts);
+  };
+  // 宣言した名前が、宣言の外で使われていないか。調べきれないときは、使われているものとする
+  const unusedDeclarators = (declarators) => {
+    const counts = identifierCountsOf();
+    if (counts === null) return false;
+    const own = new Map();
+    for (const d of declarators) for (const id of patternIdentifiers(d.id)) own.set(id.name, (own.get(id.name) || 0) + 1);
+    return [...own].every(([name, n]) => (counts.get(name) || 0) <= n);
+  };
+  // 宣言の削除の編集情報。文だけの宣言は文ごと、複数の宣言の一部は、その宣言とカンマだけを消す
+  const declarationRemoveEdit = (decl, d) => {
+    if (decl.declare || !listed.has(decl) || !unusedDeclarators([d])) return null;
+    const list = decl.declarations;
+    if (list.length === 1) {
+      const range = rangeOf(decl);
+      return range ? { range } : null;
+    }
+    const i = list.indexOf(d);
+    const range = i === list.length - 1 ? [list[i - 1].end, d.end] : [d.start, list[i + 1].start];
+    return Number.isInteger(range[0]) && Number.isInteger(range[1]) ? { range, mode: 'part' } : null;
+  };
   // const / let の切替の編集情報。キーワードの範囲と、const にできるか
   const declKindEdit = (decl) => {
     if ((decl.kind !== 'const' && decl.kind !== 'let') || decl.declare || !Number.isInteger(decl.start)) return null;
@@ -605,7 +640,8 @@ export function buildFlow(source, parse, range, options = {}) {
       const n = addNode('declare', many ? clip(`${decl.kind} ${slice(d)}`) : label, d, makeInfo(specs, { defs: declDefsFor(d), meta: { title: clip(slice(d.id), 20), op: decl.kind } }), lw.preds);
       if (!n) return lw.preds;
       const declKind = switchable ? declKindEdit(decl) : null;
-      if (declKind) n.edit = { declKind };
+      const remove = switchable ? declarationRemoveEdit(decl, d) : null;
+      if (declKind || remove) n.edit = { ...(declKind ? { declKind } : {}), ...(remove ? { remove } : {}) };
       cur = [{ from: n.id }];
     }
     return cur;
@@ -664,7 +700,8 @@ export function buildFlow(source, parse, range, options = {}) {
         const out = emitExprStatement(node.expression, preds, label);
         // 文の最後に作るノードが、その文そのもの
         const range = rangeOf(node);
-        if (range && listed.has(node) && nodes.length > before && !truncated) nodes[nodes.length - 1].edit = { ...(nodes[nodes.length - 1].edit || {}), remove: { range } };
+        // 並びの外の文（if・ループの本体）は、消すと次の文が本体になるため、空のブロックに置き換える
+        if (range && nodes.length > before && !truncated) nodes[nodes.length - 1].edit = { ...(nodes[nodes.length - 1].edit || {}), remove: listed.has(node) ? { range } : { range, mode: 'body' } };
         return out;
       }
       case 'VariableDeclaration':

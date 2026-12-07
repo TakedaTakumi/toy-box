@@ -579,7 +579,7 @@ function renderFlow(entry, flow) {
       } else if (type === 'operator' && d.edit && d.edit.operator) {
         applyNodeEdit({ type: 'operator', range: d.edit.operator.range, options: d.edit.operator.options, value }, nodeId);
       } else if (type === 'remove' && d.edit && d.edit.remove) {
-        applyNodeEdit({ type: 'remove', range: d.edit.remove.range }, null);
+        applyNodeEdit({ type: 'remove', range: d.edit.remove.range, mode: d.edit.remove.mode }, null);
       }
     },
     onPickOption: ({ nodeId, slotId, option }) => {
@@ -680,7 +680,7 @@ function editControls(d) {
   }
   if (d.edit && d.edit.remove) {
     const b = Object.assign(document.createElement('button'), { type: 'button', textContent: 'この文を削除' });
-    b.addEventListener('click', () => applyNodeEdit({ type: 'remove', range: d.edit.remove.range }, null));
+    b.addEventListener('click', () => applyNodeEdit({ type: 'remove', range: d.edit.remove.range, mode: d.edit.remove.mode }, null));
     box.append(b);
   }
   if (box.childElementCount === 0) box.append(Object.assign(document.createElement('span'), { className: 'edit-note', textContent: '編集できる値はありません（変数は、プルダウンで差し替えられます）' }));
