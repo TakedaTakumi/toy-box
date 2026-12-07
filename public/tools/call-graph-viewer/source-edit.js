@@ -63,6 +63,10 @@ function plan(source, edit) {
       return fail('このリテラルは、編集できません');
     }
     case 'remove': {
+      if (edit.mode !== undefined && !REMOVE_MODES.has(edit.mode)) return fail('未知の削除の種類です');
+      // 本体の単文は、空のブロックにする。複数の宣言の一部は、範囲（カンマを含む）だけを消す
+      if (edit.mode === 'body') return replace(start, end, '{}');
+      if (edit.mode === 'part') return replace(start, end, '');
       // 文だけの行は、行ごと消す。ほかの文と同じ行なら、その文と後ろの空白だけを消す
       const lineStart = source.lastIndexOf('\n', start - 1) + 1;
       let k = end;
@@ -76,6 +80,8 @@ function plan(source, edit) {
       return fail('未知の編集の種類です');
   }
 }
+
+const REMOVE_MODES = new Set(['statement', 'body', 'part']);
 
 const errorCount = (parse, text) => {
   try {

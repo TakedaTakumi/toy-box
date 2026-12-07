@@ -866,15 +866,15 @@ test('識別子・リテラル・演算子・文の範囲は、ソースの該�
   }
   assert.deepEqual(edits.filter(([k]) => k === 'literal').map(([, r]) => rangeText(src, r)), ['10', '"s"', 'true']);
   assert.deepEqual(edits.filter(([k]) => k === 'operator').map(([, r]) => rangeText(src, r)), ['>=']);
-  assert.deepEqual(edits.filter(([k]) => k === 'remove').map(([, r]) => rangeText(src, r)), ['g(a, "s", true);']);
+  assert.deepEqual(edits.filter(([k]) => k === 'remove').map(([, r]) => rangeText(src, r)), ['g(a, "s", true);', 'const c = (a) +  /* c */ b;']);
 });
 
-test('書き込み先・省略形のプロパティは差し替えられ、if の本体の文は削除できない', () => {
+test('書き込み先・省略形のプロパティは差し替えられ、if の本体の文は、空のブロックにして削除する', () => {
   const { flow } = flowOf('function f(a, b) { let x = 0; x = a; const o = { a, k: b }; if (a) g(b); }\nfunction g() {}', 'f');
   const vars = editsOf(flow).filter(([k]) => k === 'variable').map(([, , name]) => name);
   assert.deepEqual(vars.sort(), ['a', 'a', 'a', 'b', 'b', 'x']);
-  assert.ok(!flow.nodes.some((n) => n.edit && n.edit.remove && n.label === 'g(b);'));
-  assert.ok(flow.nodes.some((n) => n.edit && n.edit.remove && n.label === 'x = a;'));
+  assert.equal(flow.nodes.find((n) => n.label === 'g(b);').edit.remove.mode, 'body');
+  assert.equal(flow.nodes.find((n) => n.label === 'x = a;').edit.remove.mode, undefined);
 });
 
 test('任意のプログラムで、編集の範囲は、ソースの中にあり、示す文字列が合う', () => {
