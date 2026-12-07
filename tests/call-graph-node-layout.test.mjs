@@ -372,7 +372,8 @@ test('準備のノード（演算・配列・変数宣言など）は、実行�
   const m = layoutNodes(flowOf('function f(xs) { const c = new Cart(); for (const p of [100, 250]) { c.add(p); } if (c.total() > 0) { show(c); } }'), dagreLayout);
   const execKinds = ['start', 'new', 'loop', 'method', 'branch', 'func', 'end'];
   const pure = m.nodes.filter((n) => n.pure);
-  assert.deepEqual(pure.map((n) => n.kind).sort(), ['array', 'binop', 'declare']);
+  // if の条件の中の呼び出し（c.total()）も、実行線から外れる
+  assert.deepEqual(pure.map((n) => n.kind).sort(), ['array', 'binop', 'declare', 'method']);
   for (const n of pure) assert.deepEqual([n.inPin, n.outPins], [null, []]);
   for (const n of m.nodes.filter((x) => !x.pure)) assert.ok(execKinds.includes(n.kind), n.kind);
   const head = new Map(m.nodes.map((n) => [n.id, n.header]));

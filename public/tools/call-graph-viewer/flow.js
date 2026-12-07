@@ -536,13 +536,15 @@ export function buildFlow(source, parse, range, options = {}) {
     }
     return made;
   };
-  const lowerPlan = (plan, preds, labels = new Map()) => {
+  // prepared: 実行線から外して、使う側のノードの入力として表示する（元の辺は、変数の流れの解析のために残す）
+  const lowerPlan = (plan, preds, labels = new Map(), prepared = false) => {
     const nodeOf = new Map();
     let cur = preds;
     let first = null;
     for (const op of plan.ops) {
       const n = emitOp(op, cur, nodeOf, labels);
       if (!n) break;
+      if (prepared) n.pure = true;
       nodeOf.set(op, n.id);
       if (first === null) first = n.id;
       cur = [{ from: n.id }];
@@ -751,7 +753,7 @@ export function buildFlow(source, parse, range, options = {}) {
           ? stmt(node.declaration, preds, depth + 1)
           : emitSimple(node, preds);
       case 'IfStatement': {
-        const lw = lowerPlan(planOps(node.test), preds);
+        const lw = lowerPlan(planOps(node.test), preds, new Map(), true);
         const c = addNode('branch', clip(src.slice(node.start, node.consequent.start)), node, makeInfo(condSpecs(node.test, lw), { meta: { title: 'if' } }), lw.preds);
         if (!c) return lw.preds;
         const yes = stmt(node.consequent, [{ from: c.id, kind: 'true', label: 'はい' }], depth + 1);

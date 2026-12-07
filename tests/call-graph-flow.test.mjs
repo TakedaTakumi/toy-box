@@ -746,6 +746,20 @@ test('準備のノード（演算・配列・オブジェクト・フィール�
   for (const n of flow.nodes.filter((x) => x.pure)) assert.ok(ids.has(n.id), n.label);
 });
 
+test('if の条件の中の呼び出しは、実行線から外れ、if の入力に値でつながる。元の辺は残る', () => {
+  const { flow } = flowOf('function f(c) { g(); if (c.total() > 0) { h(); } }\nfunction g() {} function h() {}', 'f');
+  const byTitle = (t) => flow.nodes.find((n) => n.title === t || n.label === t);
+  const total = flow.nodes.find((n) => n.kind === 'method');
+  const branch = flow.nodes.find((n) => n.kind === 'branch');
+  assert.equal(total.pure, true);
+  assert.ok(flow.edges.some((e) => e.to === total.id));
+  assert.ok(flow.edges.some((e) => e.from === total.id));
+  assert.ok(branch && !branch.pure && byTitle);
+  // while の条件は、くり返しのたびに実行されるため、実行線に残る
+  const w = flowOf('function f(c) { while (c.next()) { h(); } }\nfunction h() {}', 'f').flow;
+  assert.ok(w.nodes.filter((n) => n.kind === 'method').every((n) => !n.pure));
+});
+
 // --- return・throw は終端 ---
 test('すべての経路が return・throw で終わる関数には、終了ノードが無い', () => {
   for (const body of ['return 1;', 'if (x) { return 1; } else { throw e; }', 'switch (x) { case 1: return 1; default: return 2; }', 'try { return a(); } catch (e) { throw e; }']) {
