@@ -108,3 +108,75 @@ test('const と let を、キーワードだけ入れ替える。let x; を cons
   for (const value of ['var', '', null, undefined, 5, 'CONST']) assert.equal(apply(src, { type: 'declKind', range: a.range, value }).ok, false);
   for (const range of [[0, 3], [NaN, 3], [5, 2], null]) assert.equal(apply(src, { type: 'declKind', range, value: 'const' }).ok, false);
 });
+
+test('書き込み先・this.x のフィールド名・省略形 { x } を差し替える', () => {
+  const src = 'class C {\n  f(a, b) {\n    let x = 0;\n    x = a;\n    x++;\n    const o = { a };\n    return this.y + o.a;\n  }\n}';
+  const flow = flowOf(src, 'C.f');
+  const pins = flow.nodes.flatMap((n) => n.inputs).filter((i) => i.variable && i.variable.range);
+  const target = pins.filter((i) => i.variable.write && i.variable.name === 'x');
+  assert.equal(target.length, 2);
+  assert.match(apply(src, { type: 'variable', range: target[0].variable.range, value: 'b' }).source, /\n {4}b = a;/);
+  assert.match(apply(src, { type: 'variable', range: target[1].variable.range, value: 'b' }).source, /\n {4}b\+\+;/);
+  const field = pins.find((i) => i.variable.binding === 'field:y');
+  assert.match(apply(src, { type: 'variable', range: field.variable.range, value: 'z' }).source, /this\.z \+ o\.a/);
+  const sh = pins.find((i) => i.variable.shorthandKey === 'a');
+  assert.match(apply(src, { type: 'variable', range: sh.variable.range, value: 'b', shorthandKey: sh.variable.shorthandKey }).source, /const o = \{ a: b \};/);
+});
+
+test('省略形の差し替えは、不正なキー・同名・位置のずれを拒否する', () => {
+  const src = 'function f(a, b) { const o = { a }; return o; }';
+  const sh = flowOf(src).nodes.flatMap((n) => n.inputs).find((i) => i.variable && i.variable.shorthandKey).variable;
+  const base = { type: 'variable', range: sh.range, value: 'b', shorthandKey: 'a' };
+  assert.equal(apply(src, base).ok, true);
+  for (const bad of [{ shorthandKey: 'b' }, { shorthandKey: '' }, { shorthandKey: 1 }, { shorthandKey: null }, { shorthandKey: 'a b' }, { value: 'a' }, { range: [0, 1] }]) {
+    assert.equal(apply(src, { ...base, ...bad }).ok, false, JSON.stringify(bad));
+  }
+});
+
+test('任意のプログラムで、変数の差し替えは、範囲が合い、構文エラーを増やさない', () => {
+  fc.assert(fc.property(program, ({ src }) => {
+    const pins = flowOf(src).nodes.flatMap((n) => n.inputs).filter((i) => i.variable && i.variable.range);
+    for (const p of pins) {
+      const r = apply(src, { type: 'variable', range: p.variable.range, value: 'zz', shorthandKey: p.variable.shorthandKey });
+      if (r.ok) assert.equal(r.source.length - src.length, p.variable.shorthandKey ? 4 + 'zz'.length : 'zz'.length - (p.variable.range[1] - p.variable.range[0]));
+    }
+  }), { numRuns: 100 });
+});
+
+const removes = (src, name = 'f') => flowOf(src, name).nodes.filter((n) => n.edit && n.edit.remove).map((n) => ({ label: n.label, ...n.edit.remove }));
+const removeOf = (src, label) => removes(src).find((r) => r.label === label);
+
+test('if・ループの本体の単文は、空のブロックにして消す', () => {
+  const src = 'function f(a) {\n  if (a) g(a); else h();\n  while (a) g(a);\n}\nfunction g() {}\nfunction h() {}';
+  const r = removes(src).filter((x) => x.mode === 'body');
+  assert.equal(r.length, 3);
+  assert.equal(apply(src, { type: 'remove', range: r[0].range, mode: 'body' }).source.split('\n')[1], '  if (a) {} else h();');
+  assert.equal(apply(src, { type: 'remove', range: r[2].range, mode: 'body' }).source.split('\n')[2], '  while (a) {}');
+});
+
+test('宣言は、使われていなければ消せる。複数の宣言の一部は、カンマごと消す', () => {
+  const src = 'function f() {\n  const a = 1, b = g(), c = 3;\n  const d = 4;\n  const e = 5;\n  return a + e;\n}\nfunction g() {}';
+  const r = removes(src).map((x) => [x.label, x.mode, apply(src, { type: 'remove', range: x.range, mode: x.mode }).source.split('\n').slice(1, 4).join('|')]);
+  // a と e は使われているので、消せない。b・c・d は消せる
+  assert.deepEqual(r.map(([l]) => l), ['const b = g()', 'const c = 3', 'const d = 4;']);
+  assert.equal(r[0][2], '  const a = 1, c = 3;|  const d = 4;|  const e = 5;');
+  assert.equal(r[1][2], '  const a = 1, b = g();|  const d = 4;|  const e = 5;');
+  assert.equal(r[2][2], '  const a = 1, b = g(), c = 3;|  const e = 5;|  return a + e;');
+});
+
+test('削除の種類が不正なら、拒否する', () => {
+  const src = 'function f() {\n  g();\n}\nfunction g() {}';
+  const range = removeOf(src, 'g();').range;
+  for (const mode of ['x', '', null, 1, {}, 'BODY']) assert.equal(apply(src, { type: 'remove', range, mode }).ok, false, String(mode));
+  assert.equal(apply(src, { type: 'remove', range, mode: 'statement' }).ok, true);
+  assert.equal(apply(src, { type: 'remove', range }).ok, true);
+});
+
+test('任意のプログラムで、削除は、構文エラーを増やさない', () => {
+  fc.assert(fc.property(program, ({ src }) => {
+    for (const r of removes(src)) {
+      const res = apply(src, { type: 'remove', range: r.range, mode: r.mode });
+      if (res.ok) assert.ok(res.source.length <= src.length + 2);
+    }
+  }), { numRuns: 100 });
+});

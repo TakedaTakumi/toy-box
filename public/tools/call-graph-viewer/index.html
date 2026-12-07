@@ -164,6 +164,12 @@ body[data-view="flow"] .crumbs { display: flex; }
 .edit-box { margin-top: 6px; padding: 6px 8px; border: 1px dashed var(--warn); border-radius: 6px; display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
 .edit-box label { display: inline-flex; gap: 4px; align-items: center; }
 .edit-box input[type="text"] { width: 9em; }
+.kind-toggle { display: inline-flex; }
+.kind-toggle button { border-radius: 0; padding: 2px 10px; font-family: var(--mono); font-size: 0.75rem; background: var(--bg); color: var(--muted); }
+.kind-toggle button:first-child { border-radius: 4px 0 0 4px; }
+.kind-toggle button:last-child { border-radius: 0 4px 4px 0; margin-left: -1px; }
+.kind-toggle button.on { background: var(--sel); border-color: var(--sel); color: #fff; font-weight: 600; }
+.kind-toggle button:disabled { opacity: 0.5; cursor: not-allowed; }
 .edit-box .edit-note { color: var(--muted); }
 .nv-menu-head { padding: 6px 10px; color: var(--muted); font-size: 0.6875rem; border-bottom: 1px solid var(--line); }
 .nv-menu-item { display: block; width: 100%; text-align: left; border: 0; border-radius: 0; padding: 5px 10px; font-family: var(--mono); font-size: 0.75rem; background: transparent; }
@@ -573,13 +579,13 @@ function renderFlow(entry, flow) {
       } else if (type === 'operator' && d.edit && d.edit.operator) {
         applyNodeEdit({ type: 'operator', range: d.edit.operator.range, options: d.edit.operator.options, value }, nodeId);
       } else if (type === 'remove' && d.edit && d.edit.remove) {
-        applyNodeEdit({ type: 'remove', range: d.edit.remove.range }, null);
+        applyNodeEdit({ type: 'remove', range: d.edit.remove.range, mode: d.edit.remove.mode }, null);
       }
     },
     onPickOption: ({ nodeId, slotId, option }) => {
       const slot = ((flowById.get(nodeId) || {}).inputs || []).find((i) => i.id === slotId);
       if (!slot || !slot.variable || !Array.isArray(slot.variable.range) || !option) return;
-      applyNodeEdit({ type: 'variable', range: slot.variable.range, value: option.name }, nodeId);
+      applyNodeEdit({ type: 'variable', range: slot.variable.range, value: option.name, shorthandKey: slot.variable.shorthandKey }, nodeId);
     },
     onPickVariable: (id) => {
       if (!flowById.has(id)) return;
@@ -647,12 +653,22 @@ function editControls(d) {
   }
   const dk = d.edit && d.edit.declKind;
   if (dk) {
-    const check = Object.assign(document.createElement('input'), { type: 'checkbox', checked: dk.kind === 'const' });
     const blocked = dk.kind === 'let' && !dk.canConst;
-    check.disabled = blocked;
-    if (blocked) check.title = dk.reason;
-    check.addEventListener('change', () => applyNodeEdit({ type: 'declKind', range: dk.range, value: check.checked ? 'const' : 'let' }, d.id));
-    field(`const${dk.shared ? '（同じ宣言の変数すべて）' : ''}`, check);
+    const toggle = document.createElement('div');
+    toggle.className = 'kind-toggle';
+    toggle.setAttribute('role', 'group');
+    toggle.setAttribute('aria-label', '宣言の種類');
+    for (const kind of ['const', 'let']) {
+      const seg = Object.assign(document.createElement('button'), { type: 'button', textContent: kind });
+      const on = dk.kind === kind;
+      seg.classList.toggle('on', on);
+      seg.setAttribute('aria-pressed', String(on));
+      if (kind === 'const' && blocked) { seg.disabled = true; seg.title = dk.reason; }
+      if (!on) seg.addEventListener('click', () => applyNodeEdit({ type: 'declKind', range: dk.range, value: kind }, d.id));
+      toggle.append(seg);
+    }
+    
+    field(`宣言${dk.shared ? '（同じ宣言の変数すべて）' : ''}`, toggle);
     if (blocked) box.append(Object.assign(document.createElement('span'), { className: 'edit-note', textContent: dk.reason }));
   }
   const operator = d.edit && d.edit.operator;
@@ -664,7 +680,7 @@ function editControls(d) {
   }
   if (d.edit && d.edit.remove) {
     const b = Object.assign(document.createElement('button'), { type: 'button', textContent: 'この文を削除' });
-    b.addEventListener('click', () => applyNodeEdit({ type: 'remove', range: d.edit.remove.range }, null));
+    b.addEventListener('click', () => applyNodeEdit({ type: 'remove', range: d.edit.remove.range, mode: d.edit.remove.mode }, null));
     box.append(b);
   }
   if (box.childElementCount === 0) box.append(Object.assign(document.createElement('span'), { className: 'edit-note', textContent: '編集できる値はありません（変数は、プルダウンで差し替えられます）' }));

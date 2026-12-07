@@ -79,12 +79,14 @@ export function createNodeView(container, handlers = {}) {
     const nodeId = String(pin.id).split(':d:in:')[0];
     const slotId = String(pin.id).split(':d:in:')[1];
     const items = (pin.options || []).map((o) => {
-      const swappable = editing && o.kind !== 'field' && pin.editable === true;
+      // 書き込み先は、const の変数に差し替えられない
+      const readOnlyTarget = !!(pin.variable && pin.variable.write) && o.kind === 'const';
+      const swappable = editing && pin.editable === true && !readOnlyTarget;
       return {
         label: `${o.name}${o.type ? `: ${o.type}` : ''}`,
         current: !!(pin.variable && o.binding === pin.variable.binding),
         title: editing
-          ? (swappable ? 'この変数に差し替える' : 'この入力は、差し替えられません')
+          ? (swappable ? (o.kind === 'field' ? 'このフィールドに差し替える' : 'この変数に差し替える') : readOnlyTarget ? 'const の変数には、代入できません' : 'この入力は、差し替えられません')
           : o.node ? (o.kind === 'field' ? 'この名前に代入するノードへ移動' : 'この変数を定義するノードへ移動') : (o.kind === 'field' ? 'この関数の中に、代入するノードがありません' : '定義するノードがありません'),
         disabled: editing ? !swappable : !o.node,
         onPick: () => {

@@ -36,6 +36,13 @@ function plan(source, edit) {
   switch (edit.type) {
     case 'variable':
       if (typeof value !== 'string' || !IDENTIFIER.test(value) || RESERVED.has(value)) return fail('変数名として使えません');
+      // 省略形のプロパティ（{ x }）は、キーを保って { x: y } に展開する
+      if (edit.shorthandKey !== undefined) {
+        if (typeof edit.shorthandKey !== 'string' || !IDENTIFIER.test(edit.shorthandKey)) return fail('省略形のキーが不正です');
+        if (source.slice(start, end) !== edit.shorthandKey) return fail('省略形を書き換える位置が、不正です');
+        if (value === edit.shorthandKey) return fail('変更がありません');
+        return replace(start, end, `${edit.shorthandKey}: ${value}`);
+      }
       return replace(start, end, value);
     case 'operator':
       if (typeof value !== 'string' || !Array.isArray(edit.options) || !edit.options.includes(value)) return fail('この演算子には差し替えられません');
@@ -56,6 +63,10 @@ function plan(source, edit) {
       return fail('このリテラルは、編集できません');
     }
     case 'remove': {
+      if (edit.mode !== undefined && !REMOVE_MODES.has(edit.mode)) return fail('未知の削除の種類です');
+      // 本体の単文は、空のブロックにする。複数の宣言の一部は、範囲（カンマを含む）だけを消す
+      if (edit.mode === 'body') return replace(start, end, '{}');
+      if (edit.mode === 'part') return replace(start, end, '');
       // 文だけの行は、行ごと消す。ほかの文と同じ行なら、その文と後ろの空白だけを消す
       const lineStart = source.lastIndexOf('\n', start - 1) + 1;
       let k = end;
@@ -69,6 +80,8 @@ function plan(source, edit) {
       return fail('未知の編集の種類です');
   }
 }
+
+const REMOVE_MODES = new Set(['statement', 'body', 'part']);
 
 const errorCount = (parse, text) => {
   try {

@@ -281,7 +281,7 @@ export function buildFlow(source, parse, range, options = {}) {
           };
           const member = (p) => {
             if (p.type === 'SpreadElement') return { role: '…', expr: p, ops: down(p.argument, false) };
-            if (p.type === 'ObjectProperty') return { role: keyName(p), expr: p.value, noEdit: p.shorthand === true, ops: [...(p.computed ? down(p.key, false) : []), ...down(p.value, false)] };
+            if (p.type === 'ObjectProperty') return { role: keyName(p), expr: p.value, ...(p.shorthand === true && !p.computed && p.key.type === 'Identifier' ? { shorthandKey: p.key.name } : {}), ops: [...(p.computed ? down(p.key, false) : []), ...down(p.value, false)] };
             return { role: keyName(p), text: 'ƒ', expr: p, ops: [] };
           };
           const shown = n.properties.slice(0, MAX_FLOW_ARGS).map(member);
@@ -465,12 +465,14 @@ export function buildFlow(source, parse, range, options = {}) {
         const b = scope.lookup(main.name);
         if (b && VARIABLE_KINDS.has(b.kind) && b.fnDepth <= 1) {
           slot.variable = { name: main.name, binding: b.id };
-          // 書き込み先と、省略形のプロパティ（{ x }）は、差し替えない
-          const range = !sp.targetOf && !sp.noEdit ? rangeOf(main) : null;
+          const range = rangeOf(main);
           if (range && slice(main) === main.name) slot.variable.range = range;
+          // 書き込み先は、const の変数に差し替えられない。省略形のプロパティ（{ x }）は、キーを保って { x: y } に展開する
+          if (sp.targetOf) slot.variable.write = true;
+          if (sp.shorthandKey && sp.shorthandKey === main.name) slot.variable.shorthandKey = sp.shorthandKey;
           text = main.name;
         }
-      } else if (!sp.exprs && !sp.targetOf && !sp.noEdit && main) {
+      } else if (!sp.exprs && !sp.targetOf && main) {
         const lit = literalEdit(main);
         if (lit) slot.literal = lit;
       }
@@ -505,7 +507,7 @@ export function buildFlow(source, parse, range, options = {}) {
     const directOf = (list) => list.filter((o) => nodeOf.has(o)).map((o) => ({ op: o, id: nodeOf.get(o) }));
     const args = op.node.arguments || [];
     const specs = [];
-    for (const o of op.operands || []) specs.push({ role: o.role, expr: o.expr, direct: directOf(o.ops), ...(o.text !== undefined ? { text: o.text } : {}), ...(o.exprs ? { exprs: o.exprs } : {}), ...(o.noEdit ? { noEdit: true } : {}) });
+    for (const o of op.operands || []) specs.push({ role: o.role, expr: o.expr, direct: directOf(o.ops), ...(o.text !== undefined ? { text: o.text } : {}), ...(o.exprs ? { exprs: o.exprs } : {}), ...(o.shorthandKey ? { shorthandKey: o.shorthandKey } : {}) });
     if (op.kind === 'method') specs.push({ role: '対象', expr: op.callee.object, direct: directOf(op.objOps) });
     if (isCall(op)) args.slice(0, MAX_FLOW_ARGS).forEach((a, i) => specs.push({ role: '引数', expr: a, direct: directOf(op.argOps[i]) }));
     if (isCall(op) && args.length > MAX_FLOW_ARGS) {
@@ -521,7 +523,10 @@ export function buildFlow(source, parse, range, options = {}) {
     });
     if (op.kind === 'closure') info.outputs = [{ id: 'r', name: '関数', type: null, binding: null, special: 'result' }];
     if (op.kind === 'prop') {
-      info.inputs = [{ id: 'i0', role: 'フィールド', text: op.fieldName, reads: [], values: [], variable: { name: op.fieldName, binding: `field:${op.fieldName}` } }];
+      // フィールド名は、ドットの後ろの識別子だけを書き換える（this[k] や #private は、差し替えない）
+      const prop = op.node.property;
+      const fieldRange = !op.node.computed && prop && prop.type === 'Identifier' && slice(prop) === op.fieldName ? rangeOf(prop) : null;
+      info.inputs = [{ id: 'i0', role: 'フィールド', text: op.fieldName, reads: [], values: [], variable: { name: op.fieldName, binding: `field:${op.fieldName}`, ...(fieldRange ? { range: fieldRange } : {}) } }];
       info.outputs = [{ id: 'r', name: op.fieldName, type: null, binding: null, special: 'result' }];
     }
     const made = addNode(op.kind, labels.get(op) || clip(slice(op.awaitNode || op.node)), op.node, info, preds);
@@ -531,13 +536,15 @@ export function buildFlow(source, parse, range, options = {}) {
     }
     return made;
   };
-  const lowerPlan = (plan, preds, labels = new Map()) => {
+  // prepared: 実行線から外して、使う側のノードの入力として表示する（元の辺は、変数の流れの解析のために残す）
+  const lowerPlan = (plan, preds, labels = new Map(), prepared = false) => {
     const nodeOf = new Map();
     let cur = preds;
     let first = null;
     for (const op of plan.ops) {
       const n = emitOp(op, cur, nodeOf, labels);
       if (!n) break;
+      if (prepared) n.pure = true;
       nodeOf.set(op, n.id);
       if (first === null) first = n.id;
       cur = [{ from: n.id }];
@@ -574,6 +581,41 @@ export function buildFlow(source, parse, range, options = {}) {
     }
     return (writtenNames = names);
   };
+  // 関数の中の識別子の数（名前ごと）。同名の別の変数も数える、保守的な数え方
+  let identifierCounts;
+  const identifierCountsOf = () => {
+    if (identifierCounts !== undefined) return identifierCounts;
+    const counts = new Map();
+    const stack = [target];
+    let seen = 0;
+    while (stack.length) {
+      const n = stack.pop();
+      if (++seen > MAX_WRITE_SCAN_NODES) return (identifierCounts = null);
+      if (n.type === 'Identifier') counts.set(n.name, (counts.get(n.name) || 0) + 1);
+      for (const k of childNodes(n)) stack.push(k);
+    }
+    return (identifierCounts = counts);
+  };
+  // 宣言した名前が、宣言の外で使われていないか。調べきれないときは、使われているものとする
+  const unusedDeclarators = (declarators) => {
+    const counts = identifierCountsOf();
+    if (counts === null) return false;
+    const own = new Map();
+    for (const d of declarators) for (const id of patternIdentifiers(d.id)) own.set(id.name, (own.get(id.name) || 0) + 1);
+    return [...own].every(([name, n]) => (counts.get(name) || 0) <= n);
+  };
+  // 宣言の削除の編集情報。文だけの宣言は文ごと、複数の宣言の一部は、その宣言とカンマだけを消す
+  const declarationRemoveEdit = (decl, d) => {
+    if (decl.declare || !listed.has(decl) || !unusedDeclarators([d])) return null;
+    const list = decl.declarations;
+    if (list.length === 1) {
+      const range = rangeOf(decl);
+      return range ? { range } : null;
+    }
+    const i = list.indexOf(d);
+    const range = i === list.length - 1 ? [list[i - 1].end, d.end] : [d.start, list[i + 1].start];
+    return Number.isInteger(range[0]) && Number.isInteger(range[1]) ? { range, mode: 'part' } : null;
+  };
   // const / let の切替の編集情報。キーワードの範囲と、const にできるか
   const declKindEdit = (decl) => {
     if ((decl.kind !== 'const' && decl.kind !== 'let') || decl.declare || !Number.isInteger(decl.start)) return null;
@@ -598,7 +640,8 @@ export function buildFlow(source, parse, range, options = {}) {
       const n = addNode('declare', many ? clip(`${decl.kind} ${slice(d)}`) : label, d, makeInfo(specs, { defs: declDefsFor(d), meta: { title: clip(slice(d.id), 20), op: decl.kind } }), lw.preds);
       if (!n) return lw.preds;
       const declKind = switchable ? declKindEdit(decl) : null;
-      if (declKind) n.edit = { declKind };
+      const remove = switchable ? declarationRemoveEdit(decl, d) : null;
+      if (declKind || remove) n.edit = { ...(declKind ? { declKind } : {}), ...(remove ? { remove } : {}) };
       cur = [{ from: n.id }];
     }
     return cur;
@@ -657,7 +700,8 @@ export function buildFlow(source, parse, range, options = {}) {
         const out = emitExprStatement(node.expression, preds, label);
         // 文の最後に作るノードが、その文そのもの
         const range = rangeOf(node);
-        if (range && listed.has(node) && nodes.length > before && !truncated) nodes[nodes.length - 1].edit = { ...(nodes[nodes.length - 1].edit || {}), remove: { range } };
+        // 並びの外の文（if・ループの本体）は、消すと次の文が本体になるため、空のブロックに置き換える
+        if (range && nodes.length > before && !truncated) nodes[nodes.length - 1].edit = { ...(nodes[nodes.length - 1].edit || {}), remove: listed.has(node) ? { range } : { range, mode: 'body' } };
         return out;
       }
       case 'VariableDeclaration':
@@ -746,7 +790,7 @@ export function buildFlow(source, parse, range, options = {}) {
           ? stmt(node.declaration, preds, depth + 1)
           : emitSimple(node, preds);
       case 'IfStatement': {
-        const lw = lowerPlan(planOps(node.test), preds);
+        const lw = lowerPlan(planOps(node.test), preds, new Map(), true);
         const c = addNode('branch', clip(src.slice(node.start, node.consequent.start)), node, makeInfo(condSpecs(node.test, lw), { meta: { title: 'if' } }), lw.preds);
         if (!c) return lw.preds;
         const yes = stmt(node.consequent, [{ from: c.id, kind: 'true', label: 'はい' }], depth + 1);

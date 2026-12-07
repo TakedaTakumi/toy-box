@@ -409,7 +409,7 @@ test('代入は、対象（変数）と値の入力を持ち、新しい定義�
   assert.deepEqual(kinds(flow), ['start', 'func', 'assign', 'end']);
   const assign = flow.nodes[2];
   assert.deepEqual(assign.inputs.map((i) => `${i.role}:${i.text}`), ['対象:x', '値:‹g›']);
-  assert.deepEqual(assign.inputs[0].variable, { name: 'x', binding: assign.inputs[0].variable.binding });
+  assert.deepEqual(assign.inputs[0].variable, { name: 'x', binding: assign.inputs[0].variable.binding, range: [16, 17], write: true });
   assert.deepEqual(assign.inputs[0].reads.map((r) => r.name), ['x']);
   assert.deepEqual(assign.outputs.map((o) => o.name), ['x']);
   assert.deepEqual(valueWires(flow), ['g(x)->x += g(x);']);
@@ -746,6 +746,20 @@ test('準備のノード（演算・配列・オブジェクト・フィール�
   for (const n of flow.nodes.filter((x) => x.pure)) assert.ok(ids.has(n.id), n.label);
 });
 
+test('if の条件の中の呼び出しは、実行線から外れ、if の入力に値でつながる。元の辺は残る', () => {
+  const { flow } = flowOf('function f(c) { g(); if (c.total() > 0) { h(); } }\nfunction g() {} function h() {}', 'f');
+  const byTitle = (t) => flow.nodes.find((n) => n.title === t || n.label === t);
+  const total = flow.nodes.find((n) => n.kind === 'method');
+  const branch = flow.nodes.find((n) => n.kind === 'branch');
+  assert.equal(total.pure, true);
+  assert.ok(flow.edges.some((e) => e.to === total.id));
+  assert.ok(flow.edges.some((e) => e.from === total.id));
+  assert.ok(branch && !branch.pure && byTitle);
+  // while の条件は、くり返しのたびに実行されるため、実行線に残る
+  const w = flowOf('function f(c) { while (c.next()) { h(); } }\nfunction h() {}', 'f').flow;
+  assert.ok(w.nodes.filter((n) => n.kind === 'method').every((n) => !n.pure));
+});
+
 // --- return・throw は終端 ---
 test('すべての経路が return・throw で終わる関数には、終了ノードが無い', () => {
   for (const body of ['return 1;', 'if (x) { return 1; } else { throw e; }', 'switch (x) { case 1: return 1; default: return 2; }', 'try { return a(); } catch (e) { throw e; }']) {
@@ -852,15 +866,15 @@ test('識別子・リテラル・演算子・文の範囲は、ソースの該�
   }
   assert.deepEqual(edits.filter(([k]) => k === 'literal').map(([, r]) => rangeText(src, r)), ['10', '"s"', 'true']);
   assert.deepEqual(edits.filter(([k]) => k === 'operator').map(([, r]) => rangeText(src, r)), ['>=']);
-  assert.deepEqual(edits.filter(([k]) => k === 'remove').map(([, r]) => rangeText(src, r)), ['g(a, "s", true);']);
+  assert.deepEqual(edits.filter(([k]) => k === 'remove').map(([, r]) => rangeText(src, r)), ['g(a, "s", true);', 'const c = (a) +  /* c */ b;']);
 });
 
-test('書き込み先・省略形のプロパティ・if の本体の文は、差し替えも削除もできない', () => {
+test('書き込み先・省略形のプロパティは差し替えられ、if の本体の文は、空のブロックにして削除する', () => {
   const { flow } = flowOf('function f(a, b) { let x = 0; x = a; const o = { a, k: b }; if (a) g(b); }\nfunction g() {}', 'f');
   const vars = editsOf(flow).filter(([k]) => k === 'variable').map(([, , name]) => name);
-  assert.deepEqual(vars.sort(), ['a', 'a', 'b', 'b']);
-  assert.ok(!flow.nodes.some((n) => n.edit && n.edit.remove && n.label === 'g(b);'));
-  assert.ok(flow.nodes.some((n) => n.edit && n.edit.remove && n.label === 'x = a;'));
+  assert.deepEqual(vars.sort(), ['a', 'a', 'a', 'b', 'b', 'x']);
+  assert.equal(flow.nodes.find((n) => n.label === 'g(b);').edit.remove.mode, 'body');
+  assert.equal(flow.nodes.find((n) => n.label === 'x = a;').edit.remove.mode, undefined);
 });
 
 test('任意のプログラムで、編集の範囲は、ソースの中にあり、示す文字列が合う', () => {
